@@ -1,0 +1,11 @@
+# Which pipeline runs may deploy.
+{%- if git_repo == 'github' %}
+# The start of each value depends on the age of the repository: see docs/deployment.md.
+ci_subjects = [
+  "repo:CHANGE-ME/{{ app_name }}:ref:refs/heads/main",
+  "repo:CHANGE-ME/{{ app_name }}:environment:dev",
+  "repo:CHANGE-ME/{{ app_name }}:environment:prod",
+]
+{%- else %}
+ci_subjects = ["project_path:CHANGE-ME/{{ app_name }}:ref_type:branch:ref:main"]
+{%- endif %}

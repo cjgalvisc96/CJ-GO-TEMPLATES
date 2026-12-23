@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# The API on Kubernetes on this machine: gitops/local.sh up|down (task gitops:up, task gitops:down).
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+app={{ app_name }}
+KUBECONFIG="$(mktemp)" # never the clusters you normally use
+export KUBECONFIG
+trap 'rm -f "$KUBECONFIG"' EXIT
+{% if infra %}
+endpoint="http://localhost:${HOST_FLOCI_PORT:-4566}"
+unset AWS_PROFILE AWS_SESSION_TOKEN
+export AWS_ENDPOINT_URL="$endpoint" AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1
+
+# floci's cluster refuses its public test credentials: use a key of our own.
+aws iam create-user --user-name kubectl >/dev/null 2>&1 || true
+read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY < <(aws iam create-access-key --user-name kubectl \
+  --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text)
+aws eks wait cluster-active --name "$app-local"
+aws eks update-kubeconfig --name "$app-local" >/dev/null
+
+# The image goes through floci's registry, as it does through ECR.
+aws ecr create-repository --repository-name "$app" >/dev/null 2>&1 || true
+registry="000000000000.dkr.ecr.us-east-1.localhost:${HOST_FLOCI_PORT:-4566}"
+{{ container }} tag "local/$app:prod" "$registry/$app:prod"
+{{ container }} push --quiet "$registry/$app:prod"
+
+secret() { aws secretsmanager get-secret-value --secret-id "$app-local/$1" --query SecretString --output text; }
+settings=$({ secret settings; secret passwords; } |
+  python3 -c 'import json, sys; [print(f"{k}={v}") for line in sys.stdin for k, v in json.loads(line).items()]')
+{%- else %}
+if [ "$1" = down ]; then
+  kind delete cluster --name "$app"
+  exec {{ container }} compose down
+fi
+
+{{ container }} compose up -d --wait {{ databases | map(attribute='service') | join(' ') }}
+if ! kind get clusters 2>/dev/null | grep -qx "$app"; then
+  kind create cluster --name "$app" --wait 2m
+  # The pods reach the databases by the names of their containers.
+  {{ container }} network connect "$app-net" "$app-control-plane"
+fi
+kind export kubeconfig --name "$app"
+kind load docker-image "local/$app:prod" --name "$app"
+
+settings=$(cat <<END
+{%- for d in databases %}
+{{ d.env }}_HOST={{ app_name }}-{{ d.service }}
+{{ d.env }}_PORT={{ d.port }}
+{{ d.env }}_NAME=${{ '{' ~ d.env }}_NAME:-{{ db_name }}}
+{{ d.env }}_USER=${{ '{' ~ d.env }}_USER:-{{ d.user }}}
+{{ d.env }}_PASSWORD=${{ '{' ~ d.env }}_PASSWORD:-{{ d.password }}}
+{%- endfor %}
+{%- if auth %}
+JWT_SECRET=${JWT_SECRET:-changeme-only-for-local-development}
+{%- endif %}
+END
+)
+{%- endif %}
+
+kubectl create namespace "$app" --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n "$app" create secret generic "$app" --from-env-file=<(echo "$settings") --dry-run=client -o yaml |
+  kubectl apply -f -
+{%- if migrations != 'none' %}
+kubectl -n "$app" delete job "$app-migrate" --ignore-not-found
+{%- endif %}
+kubectl apply -k gitops/overlays/local
+{%- if migrations != 'none' %}
+kubectl -n "$app" wait --for=condition=complete "job/$app-migrate" --timeout 5m
+{%- endif %}
+kubectl -n "$app" rollout restart "deployment/$app" # the tag is always the same here
+kubectl -n "$app" rollout status "deployment/$app" --timeout 5m
+
+port=${HOST_KUBERNETES_PORT:-8081}
+kubectl -n "$app" port-forward "service/$app" "$port:80" >/dev/null 2>&1 &
+trap 'kill %1; rm -f "$KUBECONFIG"' EXIT
+curl -fsS --retry 10 --retry-all-errors --retry-delay 1 "http://localhost:$port/health"
+echo
+echo "The API runs on Kubernetes."

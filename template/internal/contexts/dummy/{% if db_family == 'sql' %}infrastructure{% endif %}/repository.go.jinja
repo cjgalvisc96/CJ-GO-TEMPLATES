@@ -1,0 +1,151 @@
+{%- set p = {'clickhouse': '$', 'oracle': ':', 'sqlserver': '@p'}[db] -%}
+{%- set now = {'clickhouse': 'now64(6)', 'oracle': 'SYSTIMESTAMP', 'sqlserver': 'SYSDATETIMEOFFSET()'}[db] -%}
+{%- set update = 'ALTER TABLE %s UPDATE' if db == 'clickhouse' else 'UPDATE %s SET' -%}
+{%- set wait = ' SETTINGS mutations_sync = 1' if db == 'clickhouse' else '' -%}
+// Package infrastructure persists the dummy context on {{ db_title }}.
+package infrastructure
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"{{ module_path }}/internal/contexts/dummy/domain"
+	"{{ module_path }}/internal/contexts/shared/infrastructure"
+)
+
+const (
+	addDummy = `INSERT INTO dummies (id, name, description) VALUES ({{ p }}1, {{ p }}2, {{ p }}3)`
+	getDummy = `SELECT id, name, description FROM dummies WHERE id = {{ p }}1 AND deleted_at IS NULL`
+
+	listDummies = `
+		SELECT id, name, description FROM dummies WHERE deleted_at IS NULL ORDER BY created_at, id
+{%- if db == 'clickhouse' %}
+		LIMIT $2 OFFSET $1`
+{%- else %}
+		OFFSET {{ p }}1 ROWS FETCH NEXT {{ p }}2 ROWS ONLY`
+{%- endif %}
+	countDummies = `SELECT count(*) FROM dummies WHERE deleted_at IS NULL`
+{% if db == 'clickhouse' %}
+	// Without mutations_sync they would return before the change can be read.
+{%- endif %}
+	updateDummy = `
+		{{ update | format('dummies') }} name = {{ p }}1, description = {{ p }}2, updated_at = {{ now }}
+		WHERE id = {{ p }}3 AND deleted_at IS NULL{{ wait }}`
+	deleteDummy = `
+		{{ update | format('dummies') }} deleted_at = {{ now }}
+		WHERE id = {{ p }}1 AND deleted_at IS NULL{{ wait }}`
+)
+
+// DummyRepository implements domain.DummyRepository.
+type DummyRepository struct {
+	database *infrastructure.SQLDatabase
+}
+
+var _ domain.DummyRepository = (*DummyRepository)(nil)
+
+// NewDummyRepository returns a repository on that database.
+func NewDummyRepository(database *infrastructure.SQLDatabase) *DummyRepository {
+	return &DummyRepository{database: database}
+}
+
+// Add implements domain.DummyRepository.
+func (r *DummyRepository) Add(ctx context.Context, dummy *domain.Dummy) error {
+	_, err := r.database.Querier(ctx).ExecContext(ctx, addDummy, string(dummy.ID), dummy.Name, dummy.Description)
+	if err != nil {
+		return fmt.Errorf("add dummy: %w", err)
+	}
+	return nil
+}
+
+// Get implements domain.DummyRepository.
+func (r *DummyRepository) Get(ctx context.Context, id domain.DummyID) (*domain.Dummy, error) {
+	dummy, err := scan(r.database.Querier(ctx).QueryRowContext(ctx, getDummy, string(id)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.NewDummyNotFoundError(id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get dummy: %w", err)
+	}
+	return dummy, nil
+}
+
+// List implements domain.DummyRepository.
+func (r *DummyRepository) List(ctx context.Context, limit, offset int) ([]*domain.Dummy, error) {
+	rows, err := r.database.Querier(ctx).QueryContext(ctx, listDummies, offset, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list dummies: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	dummies := make([]*domain.Dummy, 0, limit)
+	for rows.Next() {
+		dummy, err := scan(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list dummies: %w", err)
+		}
+		dummies = append(dummies, dummy)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list dummies: %w", err)
+	}
+	return dummies, nil
+}
+
+// Count implements domain.DummyRepository.
+func (r *DummyRepository) Count(ctx context.Context) (int64, error) {
+	var count int64
+	if err := r.database.Querier(ctx).QueryRowContext(ctx, countDummies).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count dummies: %w", err)
+	}
+	return count, nil
+}
+
+// Update implements domain.DummyRepository.
+func (r *DummyRepository) Update(ctx context.Context, dummy *domain.Dummy) error {
+{%- if db == 'clickhouse' %}
+	// ClickHouse does not tell how many rows an update changed.
+	if _, err := r.Get(ctx, dummy.ID); err != nil {
+		return err
+	}
+	_, err := r.database.Querier(ctx).ExecContext(ctx, updateDummy, dummy.Name, dummy.Description, string(dummy.ID))
+	if err != nil {
+		return fmt.Errorf("update dummy: %w", err)
+	}
+	return nil
+{%- else %}
+	result, err := r.database.Querier(ctx).ExecContext(ctx, updateDummy, dummy.Name, dummy.Description, string(dummy.ID))
+	if err != nil {
+		return fmt.Errorf("update dummy: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update dummy: %w", err)
+	}
+	if updated == 0 {
+		return domain.NewDummyNotFoundError(dummy.ID)
+	}
+	return nil
+{%- endif %}
+}
+
+// Delete implements domain.DummyRepository.
+func (r *DummyRepository) Delete(ctx context.Context, id domain.DummyID) error {
+	if _, err := r.database.Querier(ctx).ExecContext(ctx, deleteDummy, string(id)); err != nil {
+		return fmt.Errorf("delete dummy: %w", err)
+	}
+	return nil
+}
+
+func scan(row interface{ Scan(dest ...any) error }) (*domain.Dummy, error) {
+	var id, name string
+{%- if db == 'oracle' %}
+	var description sql.NullString // Oracle stores an empty string as NULL
+{%- else %}
+	var description string
+{%- endif %}
+	if err := row.Scan(&id, &name, &description); err != nil {
+		return nil, err
+	}
+	return &domain.Dummy{ID: domain.DummyID(id), Name: name, Description: description{{ '.String' if db == 'oracle' else '' }}}, nil
+}

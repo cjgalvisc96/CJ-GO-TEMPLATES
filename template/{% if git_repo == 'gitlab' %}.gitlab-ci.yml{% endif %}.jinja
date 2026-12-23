@@ -1,10 +1,16 @@
 # Every gate is its own job: they run in parallel in a single stage and report
 # independently, so one failure never hides another. Each job runs the same
-# Taskfile target you run locally. The tests job gets a {{ db_title }} service, so no
+# Taskfile target you run locally. The tests job gets its own {{ db_titles }}, so no
 # Docker-in-Docker is needed.
 
 stages:
   - check
+  # On the default branch only: one image, and that same image from dev to prod.
+  - publish
+{%- if infra or gitops %}
+  - dev
+  - prod
+{%- endif %}
 
 workflow:
   rules:
@@ -49,7 +55,7 @@ architecture:
   stage: check
   script:
     - task check:architecture
-{%- if db == 'postgres' %}
+{%- if db_family == 'pgx' %}
 
 sqlc:
   stage: check
@@ -94,22 +100,160 @@ vulnerabilities:
 tests:
   stage: check
   services:
-{%- if db == 'postgres' %}
-    - name: postgres:18-alpine
-      alias: db
+{%- set engines = [db] + extra_dbs %}
+{%- for d in databases %}
+    - name: {{ {'postgres': 'postgres:18-alpine', 'aurora': 'postgres:17-alpine', 'mongo': 'mongo:8', 'clickhouse': 'clickhouse/clickhouse-server:26.8', 'oracle': 'gvenzl/oracle-free:23-slim-faststart', 'sqlserver': 'mcr.microsoft.com/mssql/server:2025-latest'}[d.engine] }}
+      alias: {{ d.service }}
+{%- if d.family == 'pgx' %}
       command: ["postgres", "-c", "max_connections=300"]
-  variables:
-    POSTGRES_USER: test
-    POSTGRES_PASSWORD: test
-    TEST_DATABASE_URL: postgres://db:5432
-{%- elif db == 'mongo' %}
-    - name: mongo:8
-      alias: db
-  variables:
-    MONGO_INITDB_ROOT_USERNAME: test
-    MONGO_INITDB_ROOT_PASSWORD: test
-    TEST_DATABASE_URL: mongodb://db:27017
 {%- endif %}
+{%- endfor %}
+  variables:
+{%- set password = 'Only-4-tests' if 'sqlserver' in engines else 'test' %}
+{%- if has_pgx %}
+    POSTGRES_USER: test
+    POSTGRES_PASSWORD: {{ password }}
+    POSTGRES_DB: postgres
+{%- endif %}
+{%- if has_mongo %}
+    MONGO_INITDB_ROOT_USERNAME: test
+    MONGO_INITDB_ROOT_PASSWORD: {{ password }}
+{%- endif %}
+{%- if 'clickhouse' in engines %}
+    CLICKHOUSE_USER: test
+    CLICKHOUSE_PASSWORD: {{ password }}
+{%- endif %}
+{%- if 'oracle' in engines %}
+    ORACLE_PASSWORD: {{ password }}
+{%- endif %}
+{%- if 'sqlserver' in engines %}
+    ACCEPT_EULA: "Y"
+    MSSQL_SA_PASSWORD: {{ password }}
+{%- endif %}
+{%- for d in databases %}
+    TEST_{{ d.check | upper }}_URL: tcp://{{ d.service }}:{{ d.port }}
+{%- endfor %}
   script:
     - task test:coverage
   coverage: '/Total coverage: (\d+\.\d+)%/'
+{%- if infra %}
+
+infra:
+  stage: check
+  extends: .tools
+  script:
+    - task infra:validate
+{%- endif %}
+{%- if gitops %}
+
+gitops:
+  stage: check
+  extends: .tools
+  script:
+    - task gitops:validate
+{%- endif %}
+{%- if infra or gitops %}
+
+# The deployment tools of mise.toml.
+.tools:
+  image: docker.io/jdxcode/mise:2026.12.15-debian
+  cache: []
+  before_script:
+    - mise trust --quiet && mise install --quiet && mise use --global --quiet task@3
+    - eval "$(mise env --shell bash)"
+{%- endif %}
+{%- if infra %}
+
+# Become the deploy role of infra/account with a token of this job: no stored keys.
+.aws:
+  id_tokens:
+    AWS_TOKEN:
+      aud: sts.amazonaws.com
+  variables:
+    AWS_ROLE_ARN: $AWS_DEPLOY_ROLE
+    AWS_REGION: us-east-1
+    AWS_WEB_IDENTITY_TOKEN_FILE: /tmp/aws-token
+{%- endif %}
+
+image:
+  stage: publish
+  image: docker:29
+  services:
+    - docker:29-dind
+  interruptible: false
+  cache: []
+{%- if infra %}
+  extends: .aws
+{%- endif %}
+  rules:
+{%- if infra %}
+    # Nothing to deploy to until infra/account is applied: docs/deployment.md.
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $AWS_DEPLOY_ROLE
+{%- else %}
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+{%- endif %}
+  before_script:
+{%- if infra %}
+    - apk add --quiet aws-cli
+    - printf '%s' "$AWS_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    - registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com"
+    - aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+    - repository="$registry/{{ app_name }}"
+{%- else %}
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - repository="$CI_REGISTRY_IMAGE"
+{%- endif %}
+  script:
+    # A tag is written once: running this again for the same commit reuses its image.
+    - |
+      if ! docker manifest inspect "$repository:$CI_COMMIT_SHA" > /dev/null 2>&1; then
+        docker build --file {{ container_file }} --target prod --tag "$repository:$CI_COMMIT_SHA" .
+        docker push "$repository:$CI_COMMIT_SHA"
+      fi
+    - echo "IMAGE=$repository:$CI_COMMIT_SHA" > image.env
+  artifacts:
+    reports:
+      dotenv: image.env
+{%- if infra or gitops %}
+
+.deploy:
+  extends: {{ '[.tools, .aws]' if infra else '.tools' }}
+  interruptible: false
+  resource_group: $ENVIRONMENT # one at a time
+  timeout: 90 minutes
+  environment:
+    name: $ENVIRONMENT
+{%- if infra_engine == 'terragrunt' and infra %}
+  variables:
+    TG_NON_INTERACTIVE: "true"
+{%- endif %}
+  script:
+{%- if infra %}
+    - printf '%s' "$AWS_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    - export TF_VAR_external_passwords="${EXTERNAL_PASSWORDS:-{\}}"
+    - task infra:apply ENV="$ENVIRONMENT"{{ ' IMAGE="$IMAGE"' if not gitops else '' }} -- -input=false -auto-approve
+{%- endif %}
+{%- if gitops %}
+    # Allow it in Settings > CI/CD > Job token permissions: "Allow Git push requests to the repository".
+    - git remote set-url origin "https://gitlab-ci-token:$CI_JOB_TOKEN@$CI_SERVER_HOST/$CI_PROJECT_PATH.git"
+    - git config user.name "GitLab CI" && git config user.email "ci@$CI_SERVER_HOST"
+    - task gitops:release ENV="$ENVIRONMENT" IMAGE="$IMAGE"
+{%- endif %}
+
+deploy:dev:
+  stage: dev
+  extends: .deploy
+  variables:
+    ENVIRONMENT: dev
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH{{ ' && $AWS_DEPLOY_ROLE' if infra else '' }}
+
+deploy:prod:
+  stage: prod
+  extends: .deploy
+  variables:
+    ENVIRONMENT: prod
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH{{ ' && $AWS_DEPLOY_ROLE' if infra else '' }}
+      when: manual # somebody presses the button
+{%- endif %}

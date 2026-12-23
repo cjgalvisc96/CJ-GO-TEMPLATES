@@ -18,6 +18,11 @@ _preserve_symlinks: true
 #
 # Export SETUP=false to only render the files.
 _tasks:
+  # The options change the length of names, and with it how gofmt aligns the lines around them.
+  - command: >-
+      if command -v gofmt >/dev/null; then
+      gofmt -w $(find . -name '*.go' -not -path './.go/*');
+      fi
   # First-time bootstrap: go.mod pins the direct dependencies; this resolves the rest,
   # writes go.sum, and seeds a local .env.
   - command: >-
@@ -86,11 +91,29 @@ go_version:
 
 db:
   type: str
-  help: Database
+  help: Main database — it holds the tables of the app
   choices:
     PostgreSQL: postgres
+    Aurora (PostgreSQL-compatible): aurora
     MongoDB: mongo
+    ClickHouse: clickhouse
+    Oracle: oracle
+    SQL Server: sqlserver
   default: postgres
+
+extra_dbs:
+  type: str
+  help: Databases to use next to the main one (connection, health check, local container)
+  multiselect: true
+  choices:
+    PostgreSQL: postgres
+    Aurora (PostgreSQL-compatible): aurora
+    MongoDB: mongo
+    ClickHouse: clickhouse
+    Oracle: oracle
+    SQL Server: sqlserver
+  default: []
+  validator: "{% if db in extra_dbs %}{{ db }} is already the main database.{% endif %}"
 
 db_name:
   type: str
@@ -104,12 +127,13 @@ db_name:
 db_migration:
   type: str
   help: >-
-    Migration tool for PostgreSQL — goose: hand-written SQL migrations, embedded in the binary;
+    Migration tool for PostgreSQL and Aurora — goose: hand-written SQL migrations, embedded in the binary;
     atlas: SQL migrations generated from a schema file by Atlas (Community edition)
   choices:
     Goose: goose
     Atlas: atlas
   default: goose
+  when: "{{ db in ['postgres', 'aurora'] }}"
 
 auth:
   type: bool
@@ -137,6 +161,33 @@ authorization_engine:
     RBAC (roles with permissions): rbac
   default: rbac
   when: "{{ authorization }}"
+
+infra:
+  type: bool
+  help: Infrastructure as code for AWS (dev and prod), which also runs locally on floci
+  default: false
+
+infra_engine:
+  type: str
+  help: Infrastructure tool
+  choices:
+    Terragrunt, running Terraform: terragrunt
+    OpenTofu: opentofu
+  default: terragrunt
+  when: "{{ infra }}"
+
+gitops:
+  type: bool
+  help: Kubernetes manifests, synced from this repository (the API then runs on Kubernetes, not on ECS)
+  default: false
+
+gitops_engine:
+  type: str
+  help: GitOps tool
+  choices:
+    Argo CD: argo
+  default: argo
+  when: "{{ gitops }}"
 
 container:
   type: str
@@ -189,22 +240,86 @@ description:
   default: "{{ app_name }} - a modular-monolith service"
 
 # --- computed values (never asked, never stored) ---
+# Every chosen database, the main one first. `field`, `env`, `service` and `check` are what it is
+# called in the code, the environment, the compose file and /health; the main one keeps the short
+# names (DB, DB_HOST, db, database). `type` is the adapter in contexts/shared/infrastructure.
+databases:
+  type: yaml
+  when: false
+  default: |-
+    {%- set specs = {
+      'postgres': {'title': 'PostgreSQL', 'name': 'Postgres', 'family': 'pgx', 'port': 5432},
+      'aurora': {'title': 'Aurora PostgreSQL', 'name': 'Aurora', 'family': 'pgx', 'port': 5432},
+      'mongo': {'title': 'MongoDB', 'name': 'Mongo', 'family': 'mongo', 'port': 27017},
+      'clickhouse': {'title': 'ClickHouse', 'name': 'ClickHouse', 'family': 'sql', 'port': 8123},
+      'oracle': {'title': 'Oracle', 'name': 'Oracle', 'family': 'sql', 'port': 1521},
+      'sqlserver': {'title': 'SQL Server', 'name': 'SQLServer', 'family': 'sql', 'port': 1433},
+    } %}
+    {%- set taken = [] %}
+    [
+    {%- for engine in [db] + extra_dbs %}
+    {%- set main = loop.first %}
+    {%- set spec = specs[engine] %}
+    {{ {
+      'engine': engine, 'main': main, 'title': spec.title, 'family': spec.family, 'port': spec.port,
+      'host_port': spec.port + (1 if spec.port in taken else 0),
+      'field': 'Database' if main else spec.name, 'config': 'DB' if main else spec.name,
+      'type': {'pgx': 'PostgresDatabase', 'mongo': 'MongoDatabase', 'sql': 'SQLDatabase'}[spec.family],
+      'dsn': ('Postgres' if spec.family == 'pgx' else spec.name) ~ 'DSN',
+      'var': 'db' if main else engine, 'env': 'DB' if main else engine | upper,
+      'service': 'db' if main else engine, 'check': 'database' if main else engine,
+      'user': 'sa' if engine == 'sqlserver' else snake_name,
+      'password': 'Changeme-1' if engine == 'sqlserver' else 'changeme',
+    } | to_json }},
+    {%- set _ = taken.append(spec.port) %}
+    {%- endfor %}
+    ]
+
+# pgx: PostgreSQL and Aurora, with sqlc; mongo; sql: the others, through database/sql.
+db_family:
+  type: str
+  when: false
+  default: "{{ databases[0].family }}"
+
 db_title:
   type: str
   when: false
-  default: "{{ {'postgres': 'PostgreSQL', 'mongo': 'MongoDB'}[db] }}"
+  default: "{{ databases[0].title }}"
+
+# "PostgreSQL, ClickHouse and MongoDB", for the documentation.
+db_titles:
+  type: str
+  when: false
+  default: >-
+    {%- set titles = databases | map(attribute='title') | list -%}
+    {{ titles[0] if titles | length == 1 else titles[:-1] | join(', ') ~ ' and ' ~ titles[-1] }}
 
 db_port:
   type: str
   when: false
-  default: "{{ {'postgres': '5432', 'mongo': '27017'}[db] }}"
+  default: "{{ databases[0].port }}"
 
-# How the schema reaches the database: goose or Atlas migrations (PostgreSQL, chosen with
-# db_migration), or nothing at all.
+has_pgx:
+  type: bool
+  when: false
+  default: "{{ databases | selectattr('family', 'equalto', 'pgx') | list | length > 0 }}"
+
+has_mongo:
+  type: bool
+  when: false
+  default: "{{ databases | selectattr('family', 'equalto', 'mongo') | list | length > 0 }}"
+
+has_sql:
+  type: bool
+  when: false
+  default: "{{ databases | selectattr('family', 'equalto', 'sql') | list | length > 0 }}"
+
+# How the schema of the main database is managed: goose migrations, Atlas (whose free edition
+# covers PostgreSQL only), or nothing at all.
 migrations:
   type: str
   when: false
-  default: "{{ {'postgres': db_migration, 'mongo': 'none'}[db] }}"
+  default: "{{ 'none' if db == 'mongo' else db_migration if db in ['postgres', 'aurora'] else 'goose' }}"
 
 # Which local stack `observability/` holds: datadog, or the simple/complete Grafana one.
 obs_stack:
@@ -221,6 +336,19 @@ container_file:
   type: str
   when: false
   default: "{{ 'Containerfile' if container == 'podman' else 'Dockerfile' }}"
+
+# Where the pipeline pushes the image. With infra it is the ECR repository of infra/account.
+registry:
+  type: str
+  when: false
+  default: >-
+    {{ ('CHANGE-ME.dkr.ecr.us-east-1.amazonaws.com/' ~ app_name) if infra
+    else {'github': 'ghcr.io/CHANGE-ME/', 'gitlab': 'registry.gitlab.com/CHANGE-ME/'}[git_repo] ~ app_name }}
+
+repository_url:
+  type: str
+  when: false
+  default: "https://{{ {'github': 'github.com', 'gitlab': 'gitlab.com'}[git_repo] }}/CHANGE-ME/{{ app_name }}.git"
 
 ci_file:
   type: str

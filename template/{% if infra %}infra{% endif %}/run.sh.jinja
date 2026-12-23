@@ -1,0 +1,47 @@
+{%- set tool = 'terragrunt' if infra_engine == 'terragrunt' else 'tofu' -%}
+#!/usr/bin/env bash
+# Run {{ 'Terragrunt' if infra_engine == 'terragrunt' else 'OpenTofu' }} on one environment: infra/run.sh <account|local|dev|prod> plan|apply|output|...
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+environment=$1
+shift
+[ -d "environments/$environment" ] || { echo "Unknown environment '$environment'" >&2; exit 1; }
+
+export AWS_REGION="${AWS_REGION:-us-east-1}"
+if [ "$environment" = local ]; then
+  # floci, never a real account, whatever credentials this shell has.
+  unset AWS_PROFILE AWS_SESSION_TOKEN
+  export AWS_ENDPOINT_URL="http://localhost:${HOST_FLOCI_PORT:-4566}" AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
+fi
+
+# The state lives in a bucket of the account itself; the first run creates it.
+account=$(aws sts get-caller-identity --query Account --output text)
+bucket="{{ app_name }}-tfstate-$account"
+if ! aws s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
+  echo "Creating the state bucket $bucket" >&2
+  location=()
+  [ "$AWS_REGION" = us-east-1 ] || location=(--create-bucket-configuration "LocationConstraint=$AWS_REGION")
+  aws s3api create-bucket --bucket "$bucket" "${location[@]}" >/dev/null
+  aws s3api put-bucket-versioning --bucket "$bucket" --versioning-configuration Status=Enabled
+  aws s3api put-public-access-block --bucket "$bucket" --public-access-block-configuration \
+    BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+fi
+
+{% if infra_engine == 'terragrunt' -%}
+cd "environments/$environment"
+exec terragrunt "$@"
+{%- else -%}
+values="$PWD/environments/$environment/terraform.tfvars"
+stack=stack
+[ "$environment" != account ] || stack=account
+cd "$stack"
+export TF_DATA_DIR=".terraform/$environment"
+tofu init -input=false -reconfigure -backend-config="bucket=$bucket" \
+  -backend-config="key=$environment/terraform.tfstate" -backend-config="region=$AWS_REGION" \
+  -backend-config="encrypt=true" -backend-config="use_lockfile=true" \
+  -backend-config="use_path_style=$([ "$environment" = local ] && echo true || echo false)" >&2
+case "$1" in
+  plan | apply | destroy | refresh | import) exec tofu "$1" -var-file="$values" "${@:2}" ;;
+  *) exec tofu "$@" ;;
+esac
+{%- endif %}

@@ -7,3 +7,5 @@ observability/
 tests/
 coverage.out
 .image.tar
+infra/
+gitops/

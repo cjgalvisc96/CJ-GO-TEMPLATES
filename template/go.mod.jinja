@@ -1,11 +1,18 @@
 {%- set complete = observability == 'complete' -%}
+{%- set engines = [db] + extra_dbs -%}
 module {{ module_path }}
 
 go {{ go_version }}
 
 require (
+{%- if 'clickhouse' in engines %}
+	github.com/ClickHouse/clickhouse-go/v2 v2.53.0
+{%- endif %}
+{%- if has_sql and complete %}
+	github.com/XSAM/otelsql v0.44.0
+{%- endif %}
 	github.com/caarlos0/env/v11 v11.4.2
-{%- if db == 'postgres' and complete %}
+{%- if has_pgx and complete %}
 	github.com/exaring/otelpgx v0.14.0
 {%- endif %}
 	github.com/getkin/kin-openapi v0.154.0
@@ -25,12 +32,15 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.4.0
 {%- endif %}
 	github.com/google/uuid v1.6.0
-{%- if db == 'postgres' %}
+{%- if has_pgx %}
 	github.com/jackc/pgx/v5 v5.13.0
 {%- endif %}
 {%- if framework == 'echo' %}
 	github.com/labstack/echo-opentelemetry v0.0.4
 	github.com/labstack/echo/v5 v5.5.0
+{%- endif %}
+{%- if 'sqlserver' in engines %}
+	github.com/microsoft/go-mssqldb v1.12.0
 {%- endif %}
 {%- if migrations == 'goose' %}
 	github.com/pressly/goose/v3 v3.30.2
@@ -38,14 +48,17 @@ require (
 {%- if complete %}
 	github.com/prometheus/client_golang v1.25.0
 {%- endif %}
+{%- if 'oracle' in engines %}
+	github.com/sijms/go-ora/v2 v2.9.0
+{%- endif %}
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go v0.45.0
-{%- if db == 'mongo' %}
+{%- if has_mongo %}
 	go.mongodb.org/mongo-driver/v2 v2.11.0
 {%- endif %}
 {%- if complete %}
 	go.opentelemetry.io/contrib/bridges/otelslog v0.21.1
-{%- if db == 'mongo' %}
+{%- if has_mongo %}
 	go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo v0.0.0-20261217170610-e5ae06438058
 {%- endif %}
 {%- endif %}

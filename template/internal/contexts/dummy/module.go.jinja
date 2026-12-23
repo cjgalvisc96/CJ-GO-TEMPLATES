@@ -24,7 +24,7 @@ type Module struct {
 }
 
 // NewModule wires the context.
-func NewModule(database *sharedinfra.Database, publisher shareddomain.EventPublisher) *Module {
+func NewModule(database *sharedinfra.{{ databases[0].type }}, publisher shareddomain.EventPublisher) *Module {
 	dummies := infrastructure.NewDummyRepository(database)
 	return &Module{
 		CreateDummy: application.NewCreateDummy(database, dummies, publisher),

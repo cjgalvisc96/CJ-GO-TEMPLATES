@@ -1,0 +1,82 @@
+package infrastructure
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"{{ module_path }}/internal/contexts/shared/auth/domain"
+	"{{ module_path }}/internal/contexts/shared/auth/infrastructure/sqlc"
+{%- if authorization %}
+	authorization "{{ module_path }}/internal/contexts/shared/authorization/domain"
+{%- endif %}
+	"{{ module_path }}/internal/contexts/shared/infrastructure"
+)
+
+const uniqueViolation = "23505"
+
+// UserRepository implements domain.UserRepository.
+type UserRepository struct {
+	database *infrastructure.{{ databases[0].type }}
+}
+
+// NewUserRepository returns a repository on that database.
+func NewUserRepository(database *infrastructure.{{ databases[0].type }}) *UserRepository {
+	return &UserRepository{database: database}
+}
+
+func (r *UserRepository) queries(ctx context.Context) *sqlc.Queries {
+	return sqlc.New(r.database.Querier(ctx))
+}
+
+// Add implements domain.UserRepository.
+func (r *UserRepository) Add(ctx context.Context, user *domain.User) error {
+	err := r.queries(ctx).AddUser(ctx, sqlc.AddUserParams{
+		ID: string(user.ID), Email: user.Email, PasswordHash: user.PasswordHash,{{ ' Role: string(user.Role),' if authorization else '' }}
+	})
+	if failure, ok := errors.AsType[*pgconn.PgError](err); ok && failure.Code == uniqueViolation {
+		return domain.ErrEmailTaken
+	}
+	if err != nil {
+		return fmt.Errorf("add user: %w", err)
+	}
+	return nil
+}
+
+// Get implements domain.UserRepository.
+func (r *UserRepository) Get(ctx context.Context, id domain.UserID) (*domain.User, error) {
+	row, err := r.queries(ctx).GetUser(ctx, string(id))
+	return toEntity(row, err, string(id))
+}
+
+// GetByEmail implements domain.UserRepository.
+func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
+	row, err := r.queries(ctx).GetUserByEmail(ctx, email)
+	return toEntity(sqlc.GetUserRow(row), err, email)
+}
+{%- if authorization %}
+
+// SetRole implements domain.UserRepository.
+func (r *UserRepository) SetRole(ctx context.Context, user *domain.User) error {
+	err := r.queries(ctx).SetUserRole(ctx, sqlc.SetUserRoleParams{ID: string(user.ID), Role: string(user.Role)})
+	if err != nil {
+		return fmt.Errorf("set the role of a user: %w", err)
+	}
+	return nil
+}
+{%- endif %}
+
+func toEntity(row sqlc.GetUserRow, err error, key string) (*domain.User, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.NewUserNotFoundError(key)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get user: %w", err)
+	}
+	return &domain.User{
+		ID: domain.UserID(row.ID), Email: row.Email, PasswordHash: row.PasswordHash,{{ ' Role: authorization.Role(row.Role),' if authorization else '' }}
+	}, nil
+}

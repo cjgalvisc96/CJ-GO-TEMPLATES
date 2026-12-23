@@ -21,3 +21,7 @@ go.work.sum
 
 # Written while task check:image scans
 .image.tar
+
+# Terraform: the state is remote; .terraform.lock.hcl IS committed
+.terraform/
+.terragrunt-cache/

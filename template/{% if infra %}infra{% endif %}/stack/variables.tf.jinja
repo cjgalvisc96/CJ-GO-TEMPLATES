@@ -1,0 +1,135 @@
+variable "app" {
+  type    = string
+  default = "{{ app_name }}"
+}
+
+variable "environment" {
+  type = string
+
+  validation {
+    condition     = contains(["local", "dev", "prod"], var.environment)
+    error_message = "The environment is local, dev or prod: the app accepts no other OWNER."
+  }
+}
+
+variable "region" {
+  type    = string
+  default = "us-east-1"
+}
+
+# --- Network
+variable "vpc_cidr" {
+  type    = string
+  default = "10.0.0.0/16"
+}
+
+variable "nat_gateways" {
+  description = "1 is cheaper; 2, one per zone, keeps working when a zone fails"
+  type        = number
+  default     = 1
+}
+
+variable "certificate_arn" {
+  description = "ACM certificate of the public name. Without one the API is served over plain HTTP"
+  type        = string
+  default     = null
+}
+
+# --- Databases
+variable "protect_data" {
+  description = "Refuse to delete the databases, and take a last snapshot if they are"
+  type        = bool
+  default     = true
+}
+
+variable "backup_days" {
+  type    = number
+  default = 7
+}
+
+variable "multi_az" {
+  description = "Keep a standby of each database in a second zone"
+  type        = bool
+  default     = false
+}
+{%- for d in databases %}
+{%- if d.engine in ['postgres', 'oracle', 'sqlserver', 'mongo'] %}
+
+variable "{{ d.var }}_instance_class" {
+  description = "{{ d.title }}"
+  type        = string
+}
+{%- elif d.engine == 'aurora' %}
+
+variable "{{ d.var }}_capacity" {
+  description = "Aurora Serverless capacity units; a minimum of 0 pauses it when idle"
+  type        = object({ min = number, max = number })
+}
+{%- endif %}
+{%- endfor %}
+{%- if 'sqlserver' in [db] + extra_dbs %}
+
+variable "sqlserver_edition" {
+  description = "sqlserver-ex (Express: free, 10 GB), sqlserver-web or sqlserver-se (Standard)"
+  type        = string
+  default     = "sqlserver-ex"
+}
+{%- endif %}
+
+variable "external_databases" {
+  description = "Databases that run elsewhere, by the prefix of their settings, instead of creating them"
+  type        = map(object({ host = string, port = number, user = string, name = optional(string, "{{ db_name }}"), tls = optional(bool, true) }))
+  default     = {}
+{%- for d in databases if d.engine == 'clickhouse' %}
+
+  validation {
+    condition     = contains(keys(var.external_databases), "{{ d.env }}")
+    error_message = "AWS has no managed ClickHouse: set external_databases.{{ d.env }}, e.g. to ClickHouse Cloud."
+  }
+{%- endfor %}
+}
+
+variable "external_passwords" {
+  description = "Their passwords, by the same prefix. Needed only when secrets_version changes"
+  type        = map(string)
+  default     = {}
+  ephemeral   = true
+}
+
+variable "secrets_version" {
+  description = "Increase it to replace every password{{ ' and the key that signs the tokens' if auth else '' }}"
+  type        = number
+  default     = 1
+}
+{%- if not gitops %}
+
+# --- The API
+variable "image" {
+  description = "The image to run, e.g. <account>.dkr.ecr.<region>.amazonaws.com/{{ app_name }}:<commit>"
+  type        = string
+}
+
+variable "cpu" {
+  description = "Per task, in units of 1/1024 vCPU"
+  type        = number
+  default     = 256
+}
+
+variable "memory" {
+  description = "Per task, in MiB"
+  type        = number
+  default     = 512
+}
+
+variable "tasks" {
+  description = "How many copies of the API run; it scales on CPU between the two"
+  type        = object({ min = number, max = number })
+  default     = { min = 1, max = 2 }
+}
+
+variable "settings" {
+  description = "More environment variables for the API, e.g. CORS_ALLOW_ORIGINS"
+  type        = map(string)
+  default     = {}
+}
+{%- endif %}

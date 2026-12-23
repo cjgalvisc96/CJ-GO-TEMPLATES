@@ -5,15 +5,15 @@
 `task {{ container }}:up` builds the image and starts everything with {{ 'Podman' if container == 'podman' else 'Docker' }} Compose:
 
 {% if migrations == 'goose' -%}
-1. **{{ db_title }}**
+1. **{{ db_titles }}**
 2. **goose** applies the SQL files in `migrations/` (`cmd/migrate`)
 3. **API** with hot reload on http://localhost:8000
 {%- elif migrations == 'atlas' -%}
-1. **{{ db_title }}**
+1. **{{ db_titles }}**
 2. **Atlas** applies the versioned SQL in `migrations/versions/`
 3. **API** with hot reload on http://localhost:8000
 {%- else -%}
-1. **{{ db_title }}**
+1. **{{ db_titles }}**
 2. **API** with hot reload on http://localhost:8000
 {%- endif %}
 
@@ -39,8 +39,15 @@ each deployment.
 | `task goose:status` | Show applied and pending migrations |
 | `task goose:downgrade` | Undo the last applied migration |
 
+{% if db in ['postgres', 'aurora'] -%}
 This project was generated with `DB_MIGRATION=goose`; `atlas` generates the migrations from a
 schema file instead.
+{%- elif db == 'oracle' -%}
+goose has no support for Oracle of its own: `migrations/oracle.go` records which migrations ran.
+Wrap PL/SQL in `-- +goose StatementBegin` and `-- +goose StatementEnd`.
+{%- elif db == 'sqlserver' -%}
+The first `migrate up` also creates the database, which SQL Server does not do by itself.
+{%- endif %}
 {%- elif migrations == 'atlas' -%}
 The schema lives in versioned SQL files under `migrations/versions/`, applied by
 [Atlas](https://atlasgo.io/) (Community edition, Apache 2.0). `migrations/schema.sql` holds the
@@ -65,7 +72,7 @@ hand-written SQL migrations instead.
 MongoDB needs no migrations: collections appear on first write. Create indexes where the
 context that owns the collection is wired.
 {%- endif %}
-{%- if db == 'postgres' %}
+{%- if db_family == 'pgx' %}
 
 ### Queries
 
@@ -73,22 +80,56 @@ SQL is written by hand in each context's `infrastructure/queries.sql`, and
 [sqlc](https://sqlc.dev/) generates the type-safe Go that runs it (`task sqlc:generate`), checked
 against the migrations. `task check:sqlc` fails when the generated code is out of date.
 {%- endif %}
+{%- if db == 'oracle' %}
+
+Oracle stores an empty string as `NULL`, so text that may be empty is a nullable column, as
+`dummies.description` is.
+{%- elif db == 'sqlserver' %}
+
+Text columns are `nvarchar`: plain `varchar` loses characters outside its code page. The local
+container is the free Developer edition, which production may not use.
+{%- elif db == 'clickhouse' %}
+
+ClickHouse is built for analytics and gives up some guarantees. There are **no transactions**: a unit
+of work cannot undo the statements that ran before an error. There are **no unique constraints**
+either. Updating or deleting single rows works but is slow, so prefer inserting.
+{%- endif %}
+{%- if extra_dbs %}
+
+### Several databases
+
+The app's own tables live in {{ db_title }}, the main database. The others are connected, checked by
+`/health` and ready for a context to use:
+
+| Database | Settings | In the container |
+|---|---|---|
+{%- for d in databases %}
+| {{ d.title }} | `{{ d.env }}_*` | `Container.{{ d.field }}` |
+{%- endfor %}
+
+Each one is also a unit of work, `Do(ctx, …)`, that covers that database only: nothing is atomic
+across two.
+ Migrations cover the main
+database only: create the tables of another one with that database's tools.
+{%- endif %}
 
 ## Configuration
 
 Everything is configured through environment variables (`.env` locally — see
 `.env.example` for the full list).
 
-Outside `OWNER=local` the app refuses to start on the default {{ '`DB_PASSWORD` and `JWT_SECRET`' if auth else '`DB_PASSWORD`' }}.
+Outside `OWNER=local` the app refuses to start on the default {{ 'passwords' if extra_dbs else '`DB_PASSWORD`' }}{{ ' and `JWT_SECRET`' if auth else '' }}.
 
 | Variable | Purpose |
 |----------|---------|
 | `OWNER` | The environment: `local`, `dev` or `prod` — attached to traces and metrics |
-| `LOG_LEVEL` | Log level of the JSON logs |
-| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | {{ db_title }} connection |
-{%- if db == 'postgres' %}
-| `DB_SSLMODE`, `DB_MAX_CONNS` | TLS mode (use `verify-full` in production) and pool size |
+| `LOG_LEVEL` | Log level of the JSON logs |{%- for d in databases %}
+| `{{ d.env }}_HOST`, `{{ d.env }}_PORT`, `{{ d.env }}_NAME`, `{{ d.env }}_USER`, `{{ d.env }}_PASSWORD` | {{ d.title }} connection |
+| `{{ d.env }}_TLS` | `true` encrypts the connection to {{ d.title }} and verifies the server (default `false`) |
+{%- if d.family != 'mongo' %}
+| `{{ d.env }}_MAX_CONNS` | Size of its connection pool |
 {%- endif %}
+{%- endfor %}
 {%- if auth %}
 | `JWT_SECRET` | Signs the tokens: 32 characters or more, e.g. `openssl rand -hex 32` |
 | `JWT_ACCESS_MINUTES`, `JWT_REFRESH_DAYS` | How long an access and a refresh token last |
@@ -119,7 +160,7 @@ collector forwards it to **Datadog**:
 | Signal | In Datadog |
 |---|---|
 {%- if observability == 'complete' %}
-| Traces | APM: one trace per request, with a span for every database {{ 'statement' if db == 'postgres' else 'operation' }} |
+| Traces | APM: one trace per request, with a span for every database {{ 'statement' if db_family != 'mongo' else 'operation' }} |
 | Metrics | Metrics: `http.server.request.duration`, database and runtime metrics; the API's `/metrics` endpoint is scraped too |
 | Logs | Logs: what the app logs at `INFO` and above, linked to its trace |
 {%- else %}
@@ -182,8 +223,8 @@ Logs are always structured JSON on stdout. Telemetry is **on by default**
 
 | Signal | What you get |
 |---|---|
-| Traces | One trace per request, with a child span for every database {{ 'statement' if db == 'postgres' else 'operation' }} |
-| Metrics | Request rate, status codes and latency per route; database operation rate and duration{{ '; connection-pool usage' if db == 'postgres' else '' }} |
+| Traces | One trace per request, with a child span for every database {{ 'statement' if db_family != 'mongo' else 'operation' }} |
+| Metrics | Request rate, status codes and latency per route; database operation rate and duration{{ '; connection-pool usage' if db_family == 'pgx' else '' }} |
 | Logs | What the app logs at `INFO` and above, tagged with the trace it was written in |
 
 The API also serves `GET /metrics` in the Prometheus text format, for platforms that scrape
@@ -221,7 +262,7 @@ Open Grafana on http://localhost:3000 (no login needed to browse; `GRAFANA_USER`
 | Request latency | p50 / p95 / p99 per route |
 | Error rate | 5xx ratio and rate, requests by status code, error logs |
 | Database operations | Rate, p95 duration and failures per operation |
-{%- if db == 'postgres' %}
+{%- if db_family == 'pgx' %}
 | Database connection pool | Used and idle connections against the pool limit |
 {%- endif %}
 

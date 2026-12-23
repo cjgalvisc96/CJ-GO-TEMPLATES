@@ -13,7 +13,7 @@ Enforced via `task test:coverage` (part of `task check:all`).
 - **Unit** (`*_test.go` next to the code) — the bulk. Domain logic and use cases, exercised
   against the **in-memory fakes** in `application/fakes_test.go`. No database, no web framework.
 - **Integration** (`tests/integration/`) — the real repositories and the real HTTP API against a
-  throwaway {{ db_title }} container. `newApp(t)` gives each test {{ {'postgres': 'its own migrated database', 'mongo': 'its own database'}[db] }}.
+  throwaway {{ db_title }} container. `newApp(t)` gives each test {{ 'its own database' if db == 'mongo' else 'its own migrated ' ~ ('schema' if db == 'oracle' else 'database') }}.
 - **Architecture** (`tests/architecture/`) — the layer boundaries, and the harness: every task, link and skill
   it names must exist.
 

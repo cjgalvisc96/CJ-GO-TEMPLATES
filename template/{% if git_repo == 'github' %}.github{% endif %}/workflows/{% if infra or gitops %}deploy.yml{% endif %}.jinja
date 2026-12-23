@@ -1,0 +1,70 @@
+name: Deploy
+
+# One environment, one image that is already built. Called by cd.yml; run it by hand to go back to an
+# older version.
+on:
+  workflow_call:
+    inputs:
+      environment: {type: string, required: true}
+      tag: {type: string, required: true}
+  workflow_dispatch:
+    inputs:
+      environment: {type: choice, options: [dev, prod], required: true}
+      tag: {type: string, required: true, description: The commit whose image to deploy}
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: {% raw %}${{ inputs.environment }}{% endraw %}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: {% raw %}${{ inputs.environment }}{% endraw %}
+    concurrency:
+      group: deploy-{% raw %}${{ inputs.environment }}{% endraw %}
+      cancel-in-progress: false
+    permissions:
+      contents: {{ 'write # to record the new version in gitops/' if gitops else 'read' }}
+{%- if infra %}
+      id-token: write
+{%- endif %}
+    env:
+      ENVIRONMENT: {% raw %}${{ inputs.environment }}{% endraw %}
+      TAG: {% raw %}${{ inputs.tag }}{% endraw %}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: {{ 'true' if gitops else 'false' }}
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+{%- if infra %}
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: {% raw %}${{ vars.AWS_DEPLOY_ROLE }}{% endraw %}
+          aws-region: {% raw %}${{ vars.AWS_REGION || 'us-east-1' }}{% endraw %}
+          role-duration-seconds: 7200 # creating the databases takes long
+      - id: registry
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+      - run: task infra:apply ENV="$ENVIRONMENT"{{ ' IMAGE="$REPOSITORY:$TAG"' if not gitops else '' }} -- -input=false -auto-approve
+        env:
+{%- if not gitops %}
+          REPOSITORY: {% raw %}${{ steps.registry.outputs.registry }}{% endraw %}/{{ app_name }}
+{%- endif %}
+          TF_VAR_external_passwords: {% raw %}${{ secrets.EXTERNAL_PASSWORDS || '{}' }}{% endraw %}
+{%- if infra_engine == 'terragrunt' %}
+          TG_NON_INTERACTIVE: "true"
+{%- endif %}
+{%- endif %}
+{%- if gitops %}
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          task gitops:release ENV="$ENVIRONMENT" IMAGE="${REPOSITORY,,}:$TAG"
+        env:
+{%- if infra %}
+          REPOSITORY: {% raw %}${{ steps.registry.outputs.registry }}{% endraw %}/{{ app_name }}
+{%- else %}
+          REPOSITORY: {% raw %}ghcr.io/${{ github.repository }}{% endraw %}
+{%- endif %}
+{%- endif %}

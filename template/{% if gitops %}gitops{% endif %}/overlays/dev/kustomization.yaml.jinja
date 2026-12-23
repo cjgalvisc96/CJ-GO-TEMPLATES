@@ -1,0 +1,31 @@
+# Development. The pipeline updates the image below; Argo CD applies what is in the repository.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: {{ app_name }}
+
+resources:
+- ../../base
+- ingress.yaml
+{%- if infra %}
+- secrets.yaml
+{%- endif %}
+
+images:
+- name: {{ app_name }}
+  newName: {{ registry }}
+  newTag: not-deployed-yet
+
+configMapGenerator:
+- behavior: merge
+  literals:
+  - OWNER=dev
+{%- if not infra %}
+{%- for d in databases %}
+  - {{ d.env }}_HOST=CHANGE-ME
+  - {{ d.env }}_PORT={{ d.port }}
+  - {{ d.env }}_NAME={{ db_name }}
+  - {{ d.env }}_USER={{ d.user }}
+  - {{ d.env }}_TLS=true
+{%- endfor %}
+{%- endif %}
+  name: {{ app_name }}

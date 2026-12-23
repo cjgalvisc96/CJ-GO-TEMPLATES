@@ -38,19 +38,9 @@ type Config struct {
 	LogLevel         slog.Level `env:"LOG_LEVEL" envDefault:"INFO"`
 	APIPort          int        `env:"API_PORT" envDefault:"8000"`
 	CORSAllowOrigins string     `env:"CORS_ALLOW_ORIGINS" envDefault:"*"`
-
-	DBHost     string `env:"DB_HOST" envDefault:"localhost"`
-	DBPort     int    `env:"DB_PORT" envDefault:"{{ db_port }}"`
-	DBName     string `env:"DB_NAME" envDefault:"{{ db_name }}"`
-	DBUser     string `env:"DB_USER" envDefault:"{{ snake_name }}"`
-	DBPassword string `env:"DB_PASSWORD" envDefault:"changeme"`
-{%- if db == 'postgres' %}
-	DBSSLMode  string `env:"DB_SSLMODE" envDefault:"disable"`
-	DBMaxConns int32  `env:"DB_MAX_CONNS" envDefault:"20"`
-{%- else %}
-
-	DBAuthSource string `env:"DB_AUTH_SOURCE" envDefault:"admin"`
-{%- endif %}
+{% for d in databases %}
+	{{ d.config }} Database `envPrefix:"{{ d.env }}_"`
+{%- endfor %}
 {%- if auth %}
 
 	// Signs the access and refresh tokens; whoever knows it can be any user.
@@ -64,10 +54,30 @@ type Config struct {
 	OTLPEndpoint        string `env:"OTEL_EXPORTER_OTLP_ENDPOINT" envDefault:"http://localhost:4317"`
 }
 
+// Database is how to reach one database.
+type Database struct {
+	Host     string `env:"HOST" envDefault:"localhost"`
+	Port     int    `env:"PORT"`
+	Name     string `env:"NAME"`
+	User     string `env:"USER"`
+	Password string `env:"PASSWORD"`
+	TLS      bool   `env:"TLS"` // encrypt the connection and verify the server
+{%- if has_pgx or has_sql %}
+	MaxConns int32 `env:"MAX_CONNS" envDefault:"20"`{{ ' // not used by MongoDB' if has_mongo else '' }}
+{%- endif %}
+{%- if has_mongo %}
+	AuthSource string `env:"AUTH_SOURCE" envDefault:"admin"`{{ ' // used by MongoDB only' if databases | length > 1 else '' }}
+{%- endif %}
+}
+
 // Load reads the configuration from the environment.
 func Load() (Config, error) {
-	cfg, err := env.ParseAs[Config]()
-	if err != nil {
+	cfg := Config{ // the defaults that differ between databases
+{%- for d in databases %}
+		{{ d.config }}: Database{Port: {{ d.host_port }}, Name: "{{ db_name }}", User: "{{ d.user }}", Password: "{{ d.password }}"},
+{%- endfor %}
+	}
+	if err := env.Parse(&cfg); err != nil {
 		return Config{}, fmt.Errorf("load configuration: %w", err)
 	}
 	if err := cfg.validate(); err != nil {
@@ -84,7 +94,14 @@ func (c Config) validate() error {
 	}
 {%- endif %}
 	var defaults []string
-	for name, value := range map[string]string{"DB_PASSWORD": c.DBPassword{{ ', "JWT_SECRET": c.JWTSecret' if auth else '' }}} {
+	for name, value := range map[string]string{
+{%- for d in databases %}
+		"{{ d.env }}_PASSWORD": c.{{ d.config }}.Password,
+{%- endfor %}
+{%- if auth %}
+		"JWT_SECRET": c.JWTSecret,
+{%- endif %}
+	} {
 		if strings.HasPrefix(strings.ToLower(value), "changeme") {
 			defaults = append(defaults, name)
 		}
@@ -96,25 +113,71 @@ func (c Config) validate() error {
 	return nil
 }
 
-// DatabaseDSN is the connection URL, with the credentials escaped.
-func (c Config) DatabaseDSN() string {
+// url is the connection URL, with the credentials escaped.
+func (d Database) url(scheme, path string, options url.Values) string {
 	dsn := url.URL{
-{%- if db == 'postgres' %}
-		Scheme:   "postgres",
-		User:     url.UserPassword(c.DBUser, c.DBPassword),
-		Host:     net.JoinHostPort(c.DBHost, strconv.Itoa(c.DBPort)),
-		Path:     c.DBName,
-		RawQuery: url.Values{"sslmode": {c.DBSSLMode}}.Encode(),
-{%- else %}
-		Scheme:   "mongodb",
-		User:     url.UserPassword(c.DBUser, c.DBPassword),
-		Host:     net.JoinHostPort(c.DBHost, strconv.Itoa(c.DBPort)),
-		Path:     "/",
-		RawQuery: url.Values{"authSource": {c.DBAuthSource}}.Encode(),
-{%- endif %}
+		Scheme:   scheme,
+		User:     url.UserPassword(d.User, d.Password),
+		Host:     net.JoinHostPort(d.Host, strconv.Itoa(d.Port)),
+		Path:     path,
+		RawQuery: options.Encode(),
 	}
 	return dsn.String()
 }
+{%- if has_pgx %}
+
+// PostgresDSN is the connection URL of a PostgreSQL server.
+func (d Database) PostgresDSN() string {
+	mode := "disable"
+	if d.TLS {
+		mode = "verify-full"
+	}
+	return d.url("postgres", d.Name, url.Values{"sslmode": {mode}})
+}
+{%- endif %}
+{%- if has_mongo %}
+
+// MongoDSN is the connection URL of a MongoDB server.
+func (d Database) MongoDSN() string {
+	options := url.Values{"authSource": {d.AuthSource}}
+	if d.TLS {
+		options.Set("tls", "true")
+		options.Set("retryWrites", "false") // DocumentDB, the MongoDB of AWS, has no retryable writes
+	}
+	return d.url("mongodb", "/", options)
+}
+{%- endif %}
+{%- if 'clickhouse' in [db] + extra_dbs %}
+
+// ClickHouseDSN is the connection URL of a ClickHouse server, over its HTTP interface.
+func (d Database) ClickHouseDSN() string {
+	if d.TLS {
+		return d.url("https", d.Name, url.Values{"secure": {"true"}})
+	}
+	return d.url("http", d.Name, nil)
+}
+{%- endif %}
+{%- if 'oracle' in [db] + extra_dbs %}
+
+// OracleDSN is the connection URL of an Oracle server; Name is the service.
+func (d Database) OracleDSN() string {
+	options := url.Values{}
+	if d.TLS {
+		options = url.Values{"SSL": {"true"}, "SSL VERIFY": {"true"}}
+	}
+	return d.url("oracle", d.Name, options)
+}
+{%- endif %}
+{%- if 'sqlserver' in [db] + extra_dbs %}
+
+// SQLServerDSN is the connection URL of a SQL Server.
+func (d Database) SQLServerDSN() string {
+	// Always encrypted; without TLS on, the server's certificate is not verified.
+	return d.url("sqlserver", "", url.Values{
+		"database": {d.Name}, "encrypt": {"true"}, "TrustServerCertificate": {strconv.FormatBool(!d.TLS)},
+	})
+}
+{%- endif %}
 
 // CORSOrigins lists the allowed origins; empty disables CORS.
 func (c Config) CORSOrigins() []string {

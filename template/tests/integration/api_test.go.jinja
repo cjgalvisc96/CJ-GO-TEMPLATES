@@ -120,7 +120,8 @@ func TestHealthAndRoot(t *testing.T) {
 
 	status, health := c.do(t, http.MethodGet, "/health", "")
 	assert.Equal(t, http.StatusOK, status)
-	assert.Equal(t, object{"status": "ok", "checks": object{"database": "ok"{{ '}}' }}, health)
+	assert.Equal(t, object{"status": "ok", "checks": object{
+{%- for d in databases %}"{{ d.check }}": "ok"{{ ', ' if not loop.last else '' }}{% endfor %}{{ '}}' }}, health)
 
 	status, root := c.do(t, http.MethodGet, "/", "")
 	assert.Equal(t, http.StatusOK, status)
@@ -129,12 +130,13 @@ func TestHealthAndRoot(t *testing.T) {
 
 func TestAnOutageIsReportedWithoutDetails(t *testing.T) {
 	t.Parallel()
-	c := newClient(t, wire(t, unreachableDatabase(newDatabaseConfig(t))))
+	c := newClient(t, wire(t, unreachable(newConfig(t))))
 
 	status, health := c.do(t, http.MethodGet, "/health", "")
 	assert.Equal(t, http.StatusServiceUnavailable, status)
-	assert.Equal(t, object{"status": "degraded", "checks": object{"database": "unavailable"{{ '}}' }}, health)
-{%- if db != 'mongo' %}
+	assert.Equal(t, object{"status": "degraded", "checks": object{
+{%- for d in databases %}"{{ d.check }}": "{{ 'unavailable' if d.main else 'ok' }}"{{ ', ' if not loop.last else '' }}{% endfor %}{{ '}}' }}, health)
+{%- if db_family != 'mongo' %}
 
 	status, failure := c.do(t, http.MethodGet, dummies, "")
 	assert.Equal(t, http.StatusInternalServerError, status)
@@ -313,7 +315,7 @@ func TestServeStopsGracefullyAndLimitsBodies(t *testing.T) {
 
 func TestServeReportsAnUnusableAddress(t *testing.T) {
 	t.Parallel()
-	app := wire(t, unreachableDatabase(newDatabaseConfig(t)))
+	app := wire(t, unreachable(newConfig(t)))
 	require.Error(t, api.Serve(t.Context(), "256.0.0.1:0", api.NewRouter(app)))
 }
 

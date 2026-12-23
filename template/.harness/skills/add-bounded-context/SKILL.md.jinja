@@ -34,7 +34,7 @@ contexts/<name>/
 │   ├── commands.go       # one type per write use case
 │   └── queries.go        # one type per read use case
 ├── infrastructure/
-{%- if db == 'postgres' %}
+{%- if db_family == 'pgx' %}
 │   ├── queries.sql       # the SQL; sqlc generates sqlc/ from it
 {%- endif %}
 │   └── repository.go     # the {{ db_title }} repository
@@ -45,12 +45,15 @@ contexts/<name>/
 
 1. **`domain/`** — plain Go: the aggregate, its id, its errors and the repository interface.
 2. **`application/`** — use cases that depend only on the domain interfaces.
-{%- if db == 'postgres' %}
+{%- if db_family == 'pgx' %}
 3. **The schema** — see step 3; sqlc checks the queries against it.
 4. **`infrastructure/`** — write `queries.sql`, add an entry for the context to `sqlc.yaml`, run
    `task sqlc:generate`, and implement the port with `sqlc.New(database.Querier(ctx))`.
-{%- elif db == 'mongo' %}
-3. **`infrastructure/`** — the repository, built on `Database.Collection(...)`.
+{%- elif db_family == 'mongo' %}
+3. **`infrastructure/`** — the repository, built on `MongoDatabase.Collection(...)`.
+{%- else %}
+3. **`infrastructure/`** — the repository: its SQL as constants, run with `database.Querier(ctx)`
+   (`contexts/shared/infrastructure/sql.go`), so it takes part in the unit of work.
 {%- endif %}
 
 ### 3. Schema

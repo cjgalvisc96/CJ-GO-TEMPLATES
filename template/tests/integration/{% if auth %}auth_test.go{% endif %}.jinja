@@ -196,7 +196,7 @@ func TestRoutesRefuseAMissingOrInvalidToken(t *testing.T) {
 
 func TestUserRepositoryReportsAnUnreachableDatabase(t *testing.T) {
 	t.Parallel()
-	app := wire(t, unreachableDatabase(newDatabaseConfig(t)))
+	app := wire(t, unreachable(newConfig(t)))
 	users := infrastructure.NewUserRepository(app.Database)
 	ctx := timeout(t)
 	user, err := auth.NewUser("ana@example.com", "hash")

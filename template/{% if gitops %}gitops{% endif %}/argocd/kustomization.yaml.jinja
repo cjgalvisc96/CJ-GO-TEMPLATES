@@ -1,0 +1,8 @@
+# Argo CD itself, one per cluster: `task gitops:bootstrap ENV=dev`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: argocd
+
+resources:
+  - namespace.yaml
+  - https://github.com/argoproj/argo-cd//manifests/cluster-install?ref=v3.6.7

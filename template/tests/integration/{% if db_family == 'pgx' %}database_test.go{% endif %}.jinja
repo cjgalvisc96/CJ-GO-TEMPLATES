@@ -1,0 +1,129 @@
+package integration_test
+
+import (
+	"context"
+{%- if migrations == 'goose' %}
+	"database/sql"
+{%- endif %}
+	"errors"
+{%- if migrations == 'atlas' %}
+	"os"
+	"path/filepath"
+{%- endif %}
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+{%- if migrations == 'goose' %}
+	_ "github.com/jackc/pgx/v5/stdlib"
+{%- endif %}
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"{{ module_path }}/internal/contexts/dummy/application"
+	"{{ module_path }}/internal/contexts/shared/domain"
+	"{{ module_path }}/internal/contexts/shared/infrastructure"
+	"{{ module_path }}/internal/core/config"
+	"{{ module_path }}/internal/core/container"
+{%- if migrations == 'goose' %}
+	"{{ module_path }}/migrations"
+{%- endif %}
+)
+
+// isolate creates an empty database for one test.
+func isolate(t *testing.T, server config.Database) config.Database {
+	t.Helper()
+	name := "test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	admin, err := pgx.Connect(t.Context(), server.PostgresDSN())
+	require.NoError(t, err)
+	_, err = admin.Exec(t.Context(), "CREATE DATABASE "+name)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context())
+		_, err := admin.Exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)")
+		require.NoError(t, err)
+		require.NoError(t, admin.Close(ctx))
+	})
+	server.Name = name
+	return server
+}
+
+// prepareDatabase applies the real migrations.
+func prepareDatabase(t *testing.T, app *container.Container) {
+	t.Helper()
+{%- if migrations == 'goose' %}
+	db, err := sql.Open("pgx", app.Config.DB.PostgresDSN())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	provider, err := migrations.NewProvider(db)
+	require.NoError(t, err)
+	_, err = provider.Up(t.Context())
+	require.NoError(t, err)
+{%- else %}
+	files, err := filepath.Glob("../../migrations/versions/*.sql")
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	for _, file := range files {
+		statements, err := os.ReadFile(file)
+		require.NoError(t, err)
+		_, err = app.Database.Querier(t.Context()).Exec(t.Context(), string(statements))
+		require.NoError(t, err, file)
+	}
+{%- endif %}
+}
+{% if migrations == 'goose' %}
+func TestMigrationsCanBeUndone(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	db, err := sql.Open("pgx", app.Config.DB.PostgresDSN())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	provider, err := migrations.NewProvider(db)
+	require.NoError(t, err)
+
+	_, err = provider.DownTo(t.Context(), 0)
+	require.NoError(t, err)
+	_, err = provider.Up(t.Context())
+	require.NoError(t, err)
+}
+{% endif %}
+func TestUnitOfWorkRollsBackOnError(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	failure := errors.New("boom")
+
+	err := app.Database.Do(t.Context(), func(ctx context.Context) error {
+		_, err := app.Dummy.CreateDummy.Execute(ctx, application.CreateDummyInput{Name: "Widget"})
+		require.NoError(t, err)
+		return failure
+	})
+
+	require.ErrorIs(t, err, failure)
+	assertNoDummies(t, app)
+}
+
+func TestAFailingEventHandlerUndoesTheChange(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	failure := errors.New("boom")
+	app.Events.Subscribe("DummyCreated", func(context.Context, domain.Event) error { return failure })
+
+	_, err := app.Dummy.CreateDummy.Execute(t.Context(), application.CreateDummyInput{Name: "Widget"})
+
+	require.ErrorIs(t, err, failure)
+	assertNoDummies(t, app)
+}
+
+func TestNewDatabaseRejectsAnInvalidDSN(t *testing.T) {
+	t.Parallel()
+	_, err := infrastructure.NewPostgresDatabase(t.Context(), "postgres://localhost:not-a-port/db", 1)
+	require.Error(t, err)
+}
+
+func assertNoDummies(t *testing.T, app *container.Container) {
+	t.Helper()
+	page, err := app.Dummy.ListDummies.Execute(t.Context(), 1, 0)
+	require.NoError(t, err)
+	assert.Zero(t, page.Total)
+}

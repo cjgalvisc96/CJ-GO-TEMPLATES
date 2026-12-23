@@ -12,6 +12,11 @@ What keeps the service safe to run. `docs/operations.md` explains how to operate
   answers `503` when one is down. It is public, so causes go to the logs, not the response.
 - **Telemetry** is wired at the edges (`internal/core/telemetry`, the middleware), never in domain
   or application code. Log identifiers as attributes, and no personal data.
+{%- if infra or gitops %}
+- **Deployments** go through the pipeline (`docs/deployment.md`). Never apply to `dev` or `prod` from this
+  machine, or change AWS or a cluster by hand: change {{ '`infra/` or `gitops/`' if infra and gitops else ('`infra/`' if infra else '`gitops/`') }} and run
+  {{ '`task infra:check`' if infra else '' }}{{ ' and ' if infra and gitops else '' }}{{ '`task gitops:check`' if gitops else '' }}. To try it, use {{ '`task gitops:up`' if gitops else '`task infra:up`' }}.
+{%- endif %}
 - **Images**: production is the static binaries on a distroless base, as a non-root user. Versions
   are pinned; Renovate updates them.
 - **Tasks**: `Taskfile.yml` is the single entry point, and CI (`{{ ci_file }}`) runs the same

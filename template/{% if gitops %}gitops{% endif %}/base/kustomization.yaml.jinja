@@ -1,0 +1,30 @@
+# What every environment shares. The overlays add the rest.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+{%- if migrations != 'none' %}
+  - migrate.yaml
+{%- endif %}
+  - deployment.yaml
+  - service.yaml
+  - autoscaler.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: {{ app_name }}
+    includeSelectors: true
+
+# A change here gets a new name, so the pods restart with it. Secrets are in the Secret "{{ app_name }}".
+configMapGenerator:
+  - name: {{ app_name }}
+    literals:
+      - APP_NAME={{ app_name }}
+      # Set OTEL_EXPORTER_OTLP_ENDPOINT to a collector and turn it on.
+      - OBSERVABILITY_ENABLE=false
+{%- if infra %}
+      - PGSSLROOTCERT=/etc/ssl/certs/ca-certificates.crt
+{%- endif %}
+    options:
+      annotations:
+        argocd.argoproj.io/sync-wave: "-2" # before the migrations, which read it

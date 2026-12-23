@@ -1,0 +1,130 @@
+package integration_test
+
+import (
+	"context"
+	"database/sql"
+{%- if db != 'clickhouse' %}
+	"errors"
+{%- endif %}
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+{%- if db != 'clickhouse' %}
+	"github.com/stretchr/testify/assert"
+{%- endif %}
+	"github.com/stretchr/testify/require"
+{% if db != 'clickhouse' %}
+	"{{ module_path }}/internal/contexts/dummy/application"
+	"{{ module_path }}/internal/contexts/shared/domain"
+{%- endif %}
+	"{{ module_path }}/internal/contexts/shared/infrastructure"
+	"{{ module_path }}/internal/core/config"
+	"{{ module_path }}/internal/core/container"
+	"{{ module_path }}/migrations"
+)
+
+// isolate creates {{ 'an empty schema (in Oracle, a user)' if db == 'oracle' else 'an empty database' }} for one test.
+func isolate(t *testing.T, server config.Database) config.Database {
+	t.Helper()
+	name := "test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	admin := open(t, server)
+	run := func(ctx context.Context, statements ...string) {
+		for _, statement := range statements {
+			_, err := admin.ExecContext(ctx, statement)
+			require.NoError(t, err, statement)
+		}
+	}
+{%- if db == 'oracle' %}
+	run(t.Context(),
+		"CREATE USER "+name+" IDENTIFIED BY "+testPassword+" QUOTA UNLIMITED ON users",
+		"GRANT CREATE SESSION, CREATE TABLE TO "+name,
+	)
+	t.Cleanup(func() { run(context.WithoutCancel(t.Context()), "DROP USER "+name+" CASCADE") })
+	server.User = name
+{%- else %}
+	run(t.Context(), "CREATE DATABASE "+name)
+	t.Cleanup(func() {
+		run(context.WithoutCancel(t.Context()),
+{%- if db == 'sqlserver' %}
+			"ALTER DATABASE "+name+" SET SINGLE_USER WITH ROLLBACK IMMEDIATE",
+{%- endif %}
+			"DROP DATABASE "+name,
+		)
+	})
+	server.Name = name
+{%- endif %}
+	return server
+}
+
+func open(t *testing.T, server config.Database) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("{{ db }}", server.{{ databases[0].dsn }}())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	return db
+}
+
+// prepareDatabase applies the real migrations.
+func prepareDatabase(t *testing.T, app *container.Container) {
+	t.Helper()
+	provider, err := migrations.NewProvider(open(t, app.Config.DB))
+	require.NoError(t, err)
+	_, err = provider.Up(t.Context())
+	require.NoError(t, err)
+}
+
+func TestMigrationsCanBeUndone(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	provider, err := migrations.NewProvider(open(t, app.Config.DB))
+	require.NoError(t, err)
+	pending, err := provider.HasPending(t.Context())
+	require.NoError(t, err)
+	require.False(t, pending)
+
+	_, err = provider.DownTo(t.Context(), 0)
+	require.NoError(t, err)
+	_, err = provider.Up(t.Context())
+	require.NoError(t, err)
+}
+{% if db != 'clickhouse' %}
+func TestUnitOfWorkRollsBackOnError(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	failure := errors.New("boom")
+
+	err := app.Database.Do(t.Context(), func(ctx context.Context) error {
+		_, err := app.Dummy.CreateDummy.Execute(ctx, application.CreateDummyInput{Name: "Widget"})
+		require.NoError(t, err)
+		return failure
+	})
+
+	require.ErrorIs(t, err, failure)
+	assertNoDummies(t, app)
+}
+
+func TestAFailingEventHandlerUndoesTheChange(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	failure := errors.New("boom")
+	app.Events.Subscribe("DummyCreated", func(context.Context, domain.Event) error { return failure })
+
+	_, err := app.Dummy.CreateDummy.Execute(t.Context(), application.CreateDummyInput{Name: "Widget"})
+
+	require.ErrorIs(t, err, failure)
+	assertNoDummies(t, app)
+}
+
+func assertNoDummies(t *testing.T, app *container.Container) {
+	t.Helper()
+	page, err := app.Dummy.ListDummies.Execute(t.Context(), 1, 0)
+	require.NoError(t, err)
+	assert.Zero(t, page.Total)
+}
+{% endif %}
+func TestNewDatabaseRejectsAnUnknownDriver(t *testing.T) {
+	t.Parallel()
+	_, err := infrastructure.NewSQLDatabase("unknown", "any", 1)
+	require.Error(t, err)
+}

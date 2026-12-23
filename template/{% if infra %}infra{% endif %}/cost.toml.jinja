@@ -1,0 +1,45 @@
+# What `task infra:cost` compares the plan with. No account is needed for any of it.
+
+# The most each environment may cost per month, in USD.
+[budget]
+{%- set dev = {'postgres': 30, 'aurora': 50, 'mongo': 70, 'clickhouse': 0, 'oracle': 70, 'sqlserver': 50} %}
+{%- set prod = {'postgres': 150, 'aurora': 150, 'mongo': 150, 'clickhouse': 0, 'oracle': 300, 'sqlserver': 1600} %}
+dev = {{ (180 if gitops else 100) + (databases | map(attribute='engine') | map('extract', dev) | sum) }}
+prod = {{ (300 if gitops else 250) + (databases | map(attribute='engine') | map('extract', prod) | sum) }}
+
+# Every resource that can be tagged must carry these.
+[tags]
+required = ["Application", "Environment", "ManagedBy"]
+
+# USD per hour in us-east-1, from the public price list of AWS (pricing.us-east-1.amazonaws.com),
+# read on 2026-12-23. Traffic, requests, logs and backups are not included: they depend on use.
+[hourly]
+nat_gateway = 0.045
+public_ip = 0.005
+load_balancer = 0.0225
+fargate_vcpu = 0.04048
+fargate_gb = 0.004445
+eks_cluster = 0.10
+aurora_acu = 0.12
+
+# Per engine and instance class; a standby in a second zone costs the same again.
+[hourly.database]
+"postgres db.t4g.micro" = 0.016
+"postgres db.t4g.small" = 0.032
+"postgres db.t4g.medium" = 0.065
+"postgres db.m7g.large" = 0.168
+"oracle-se2 db.t3.small" = 0.075
+"oracle-se2 db.t3.medium" = 0.15
+"oracle-se2 db.m5.large" = 0.438
+"sqlserver-ex db.t3.small" = 0.044
+"sqlserver-ex db.t3.medium" = 0.088
+"sqlserver-web db.t3.small" = 0.139
+"sqlserver-web db.t3.medium" = 0.166
+"sqlserver-se db.m6i.large" = 0.977
+"docdb db.t4g.medium" = 0.07566
+"docdb db.r8g.large" = 0.27604
+
+# USD per month.
+[monthly]
+database_gb = 0.115
+secret = 0.40

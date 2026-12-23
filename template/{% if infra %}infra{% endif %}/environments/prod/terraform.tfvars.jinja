@@ -1,0 +1,49 @@
+# Production: a standby for everything, in a second zone.
+environment  = "prod"
+region       = "us-east-1"
+vpc_cidr     = "10.20.0.0/16"
+nat_gateways = 2
+multi_az     = true
+backup_days  = 14
+{%- if not gitops %}
+
+cpu    = 512
+memory = 1024
+tasks  = { min = 2, max = 6 }
+
+# certificate_arn = "arn:aws:acm:…" # HTTPS: set it before real users arrive
+# settings        = { CORS_ALLOW_ORIGINS = "https://app.example.com" }
+{%- endif %}
+
+# Databases
+{%- set ns = namespace(width=17 if 'sqlserver' in [db] + extra_dbs else 0) %}
+{%- for d in databases if d.engine != 'clickhouse' %}
+{%- set ns.width = [ns.width, (d.var ~ ('_capacity' if d.engine == 'aurora' else '_instance_class')) | length] | max %}
+{%- endfor %}
+{%- for d in databases %}
+{%- if d.engine == 'postgres' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_instance_class') }} = "db.t4g.medium"
+{%- elif d.engine == 'oracle' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_instance_class') }} = "db.t3.medium"
+{%- elif d.engine == 'sqlserver' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_instance_class') }} = "db.m6i.large"
+{%- elif d.engine == 'mongo' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_instance_class') }} = "db.t4g.medium"
+{%- elif d.engine == 'aurora' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_capacity') }} = { min = 0.5, max = 4 }
+{%- endif %}
+{%- endfor %}
+{%- if 'sqlserver' in [db] + extra_dbs %}
+{{ '%-*s' | format(ns.width, 'sqlserver_edition') }} = "sqlserver-se"
+{%- endif %}
+{%- if 'clickhouse' in [db] + extra_dbs %}
+
+# AWS has no managed ClickHouse: name the server to use, e.g. of ClickHouse Cloud. Its password
+# goes in TF_VAR_external_passwords the first time: see docs/deployment.md.
+external_databases = {
+{%- set names = [''] %}
+{%- for d in databases if d.engine == 'clickhouse' %}
+  {{ '%-*s' | format(names | map('length') | max, d.env) }} = { host = "CHANGE-ME.clickhouse.cloud", port = 8443, user = "default" }
+{%- endfor %}
+}
+{%- endif %}

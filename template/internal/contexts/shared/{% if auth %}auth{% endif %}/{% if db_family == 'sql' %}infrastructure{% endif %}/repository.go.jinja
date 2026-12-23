@@ -1,0 +1,113 @@
+{%- set p = {'clickhouse': '$', 'oracle': ':', 'sqlserver': '@p'}[db] -%}
+{%- set now = {'clickhouse': 'now64(6)', 'oracle': 'SYSTIMESTAMP', 'sqlserver': 'SYSDATETIMEOFFSET()'}[db] -%}
+{%- set update = 'ALTER TABLE %s UPDATE' if db == 'clickhouse' else 'UPDATE %s SET' -%}
+{%- set wait = ' SETTINGS mutations_sync = 1' if db == 'clickhouse' else '' -%}
+{%- set role = ', role' if authorization else '' -%}
+package infrastructure
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+{% if db == 'oracle' %}
+	"github.com/sijms/go-ora/v2/network"
+{% elif db == 'sqlserver' %}
+	mssql "github.com/microsoft/go-mssqldb"
+{% endif %}
+	"{{ module_path }}/internal/contexts/shared/auth/domain"
+{%- if authorization %}
+	authorization "{{ module_path }}/internal/contexts/shared/authorization/domain"
+{%- endif %}
+{%- if db == 'clickhouse' %}
+	shared "{{ module_path }}/internal/contexts/shared/domain"
+{%- endif %}
+	"{{ module_path }}/internal/contexts/shared/infrastructure"
+)
+{% if db == 'oracle' %}
+const uniqueViolation = 1 // ORA-00001
+{% elif db == 'sqlserver' %}
+const uniqueViolation = 2601 // the error of a unique index
+{% endif %}
+const (
+	addUser = `INSERT INTO users (id, email, password_hash{{ role }}) VALUES ({{ p }}1, {{ p }}2, {{ p }}3{{ ', ' ~ p ~ '4' if authorization else '' }})`
+	getUser = `SELECT id, email, password_hash{{ role }} FROM users WHERE id = {{ p }}1 AND deleted_at IS NULL`
+
+	getUserByEmail = `SELECT id, email, password_hash{{ role }} FROM users WHERE email = {{ p }}1 AND deleted_at IS NULL`
+{%- if authorization %}
+
+	setUserRole = `{{ update | format('users') }} role = {{ p }}1, updated_at = {{ now }} WHERE id = {{ p }}2{{ wait }}`
+{%- endif %}
+)
+
+// UserRepository implements domain.UserRepository.
+type UserRepository struct {
+	database *infrastructure.SQLDatabase
+}
+
+// NewUserRepository returns a repository on that database.
+func NewUserRepository(database *infrastructure.SQLDatabase) *UserRepository {
+	return &UserRepository{database: database}
+}
+
+// Add implements domain.UserRepository.
+func (r *UserRepository) Add(ctx context.Context, user *domain.User) error {
+{%- if db == 'clickhouse' %}
+	// ClickHouse has no unique constraints: two simultaneous registrations can both pass this check.
+	if _, err := r.GetByEmail(ctx, user.Email); err == nil {
+		return domain.ErrEmailTaken
+	} else if shared.KindOf(err) != shared.KindNotFound {
+		return err
+	}
+{%- endif %}
+	_, err := r.database.Querier(ctx).ExecContext(ctx, addUser,
+		string(user.ID), user.Email, user.PasswordHash{{ ', string(user.Role)' if authorization else '' }})
+{%- if db == 'oracle' %}
+	if failure, ok := errors.AsType[*network.OracleError](err); ok && failure.ErrCode == uniqueViolation {
+		return domain.ErrEmailTaken
+	}
+{%- elif db == 'sqlserver' %}
+	if failure, ok := errors.AsType[mssql.Error](err); ok && failure.Number == uniqueViolation {
+		return domain.ErrEmailTaken
+	}
+{%- endif %}
+	if err != nil {
+		return fmt.Errorf("add user: %w", err)
+	}
+	return nil
+}
+
+// Get implements domain.UserRepository.
+func (r *UserRepository) Get(ctx context.Context, id domain.UserID) (*domain.User, error) {
+	return r.find(ctx, getUser, string(id))
+}
+
+// GetByEmail implements domain.UserRepository.
+func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
+	return r.find(ctx, getUserByEmail, email)
+}
+{%- if authorization %}
+
+// SetRole implements domain.UserRepository.
+func (r *UserRepository) SetRole(ctx context.Context, user *domain.User) error {
+	_, err := r.database.Querier(ctx).ExecContext(ctx, setUserRole, string(user.Role), string(user.ID))
+	if err != nil {
+		return fmt.Errorf("set the role of a user: %w", err)
+	}
+	return nil
+}
+{%- endif %}
+
+func (r *UserRepository) find(ctx context.Context, query, key string) (*domain.User, error) {
+	var id, email, passwordHash{{ role }} string
+	err := r.database.Querier(ctx).QueryRowContext(ctx, query, key).Scan(&id, &email, &passwordHash{{ ', &role' if authorization else '' }})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.NewUserNotFoundError(key)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get user: %w", err)
+	}
+	return &domain.User{
+		ID: domain.UserID(id), Email: email, PasswordHash: passwordHash,{{ ' Role: authorization.Role(role),' if authorization else '' }}
+	}, nil
+}

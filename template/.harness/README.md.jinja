@@ -25,7 +25,7 @@ Guidance can be forgotten, so whatever can be checked is checked:
 | Layers, context isolation, presentation purity | `task check:architecture` |
 | Style, dead code | the edit hook, `task check:linter`, `task check:deadcode` |
 | Everything compiles, `go.mod` is tidy | `task check:build` |
-{%- if db == 'postgres' %}
+{%- if db_family == 'pgx' %}
 | Generated queries match the SQL and the schema | `task check:sqlc` |
 {%- endif %}
 | Insecure Go code | `task check:sast` |

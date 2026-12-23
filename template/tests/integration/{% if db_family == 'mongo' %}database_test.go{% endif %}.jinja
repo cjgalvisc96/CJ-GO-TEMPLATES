@@ -1,0 +1,35 @@
+package integration_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"{{ module_path }}/internal/contexts/shared/infrastructure"
+	"{{ module_path }}/internal/core/config"
+	"{{ module_path }}/internal/core/container"
+)
+
+// isolate names a database for one test.
+func isolate(t *testing.T, server config.Database) config.Database {
+	t.Helper()
+	server.Name = "test_" + uuid.NewString()
+	return server
+}
+
+// prepareDatabase has nothing to create: collections appear on first write.
+func prepareDatabase(t *testing.T, app *container.Container) {
+	t.Helper()
+	t.Cleanup(func() {
+		database := app.Database.Collection("any").Database()
+		require.NoError(t, database.Drop(context.WithoutCancel(t.Context())))
+	})
+}
+
+func TestNewDatabaseRejectsAnInvalidDSN(t *testing.T) {
+	t.Parallel()
+	_, err := infrastructure.NewMongoDatabase("not-a-dsn", "any")
+	require.Error(t, err)
+}

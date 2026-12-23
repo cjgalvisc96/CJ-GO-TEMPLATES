@@ -1,0 +1,26 @@
+# Shared by every environment. Each one is a folder in environments/ with its own state and values.
+terraform_binary = "terraform"
+
+locals {
+  environment = basename(get_original_terragrunt_dir())
+  region      = get_env("AWS_REGION", "us-east-1")
+}
+
+terraform {
+  extra_arguments "values" {
+    commands           = get_terraform_commands_that_need_vars()
+    required_var_files = ["${get_original_terragrunt_dir()}/terraform.tfvars"]
+  }
+}
+
+remote_state {
+  backend = "s3"
+  config = {
+    bucket         = "{{ app_name }}-tfstate-${get_aws_account_id()}"
+    key            = "${local.environment}/terraform.tfstate"
+    region         = local.region
+    encrypt        = true
+    use_lockfile   = true
+    use_path_style = local.environment == "local"
+  }
+}

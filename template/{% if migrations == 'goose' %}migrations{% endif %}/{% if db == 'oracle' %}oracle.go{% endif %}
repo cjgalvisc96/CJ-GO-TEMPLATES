@@ -1,0 +1,89 @@
+package migrations
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/pressly/goose/v3/database"
+)
+
+const versionTable = "goose_db_version"
+
+// oracleStore remembers which migrations ran: goose has no store for Oracle.
+type oracleStore struct{}
+
+var _ database.Store = oracleStore{}
+
+func (oracleStore) Tablename() string { return versionTable }
+
+func (oracleStore) TableExists(ctx context.Context, db database.DBTxConn) (bool, error) {
+	var tables int
+	err := db.QueryRowContext(ctx,
+		`SELECT count(*) FROM user_tables WHERE table_name = upper(:1)`, versionTable).Scan(&tables)
+	return tables > 0, err
+}
+
+func (oracleStore) CreateVersionTable(ctx context.Context, db database.DBTxConn) error {
+	_, err := db.ExecContext(ctx, `CREATE TABLE goose_db_version (
+		version_id NUMBER(19) PRIMARY KEY,
+		applied_at TIMESTAMP(6) WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL
+	)`)
+	return err
+}
+
+func (oracleStore) Insert(ctx context.Context, db database.DBTxConn, request database.InsertRequest) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO goose_db_version (version_id) VALUES (:1)`, request.Version)
+	return err
+}
+
+func (oracleStore) Delete(ctx context.Context, db database.DBTxConn, version int64) error {
+	_, err := db.ExecContext(ctx, `DELETE FROM goose_db_version WHERE version_id = :1`, version)
+	return err
+}
+
+func (oracleStore) GetMigration(
+	ctx context.Context, db database.DBTxConn, version int64,
+) (*database.GetMigrationResult, error) {
+	var appliedAt time.Time
+	err := db.QueryRowContext(ctx,
+		`SELECT applied_at FROM goose_db_version WHERE version_id = :1`, version).Scan(&appliedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, database.ErrVersionNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &database.GetMigrationResult{Timestamp: appliedAt, IsApplied: true}, nil
+}
+
+func (oracleStore) GetLatestVersion(ctx context.Context, db database.DBTxConn) (int64, error) {
+	var version sql.NullInt64
+	if err := db.QueryRowContext(ctx, `SELECT max(version_id) FROM goose_db_version`).Scan(&version); err != nil {
+		return 0, err
+	}
+	if !version.Valid {
+		return 0, database.ErrVersionNotFound
+	}
+	return version.Int64, nil
+}
+
+func (oracleStore) ListMigrations(
+	ctx context.Context, db database.DBTxConn,
+) ([]*database.ListMigrationsResult, error) {
+	rows, err := db.QueryContext(ctx, `SELECT version_id FROM goose_db_version ORDER BY version_id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var migrations []*database.ListMigrationsResult
+	for rows.Next() {
+		migration := &database.ListMigrationsResult{IsApplied: true}
+		if err := rows.Scan(&migration.Version); err != nil {
+			return nil, err
+		}
+		migrations = append(migrations, migration)
+	}
+	return migrations, rows.Err()
+}

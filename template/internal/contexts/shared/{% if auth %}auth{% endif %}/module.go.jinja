@@ -24,7 +24,7 @@ type Module struct {
 
 // NewModule wires authentication. Whoever knows the secret can be any user.
 func NewModule(
-	database *sharedinfra.Database, secret, issuer string, access, refresh time.Duration,
+	database *sharedinfra.{{ databases[0].type }}, secret, issuer string, access, refresh time.Duration,
 ) *Module {
 	users := infrastructure.NewUserRepository(database)
 	hasher := infrastructure.NewArgon2Hasher()

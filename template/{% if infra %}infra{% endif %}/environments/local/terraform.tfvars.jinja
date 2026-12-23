@@ -1,0 +1,34 @@
+# The whole stack on this machine, on floci: `task infra:up`.
+environment  = "local"
+protect_data = false
+backup_days  = 0
+
+# Databases
+{%- set ns = namespace(width=0) %}
+{%- for d in databases if d.engine != 'clickhouse' %}
+{%- set ns.width = [ns.width, (d.var ~ ('_capacity' if d.engine == 'aurora' else '_instance_class')) | length] | max %}
+{%- endfor %}
+{%- for d in databases %}
+{%- if d.engine == 'postgres' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_instance_class') }} = "db.t4g.micro"
+{%- elif d.engine == 'oracle' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_instance_class') }} = "db.t3.small"
+{%- elif d.engine == 'sqlserver' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_instance_class') }} = "db.t3.small"
+{%- elif d.engine == 'mongo' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_instance_class') }} = "db.t4g.medium"
+{%- elif d.engine == 'aurora' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_capacity') }} = { min = 0, max = 2 }
+{%- endif %}
+{%- endfor %}
+{%- set outside = databases | selectattr('engine', 'in', ['clickhouse', 'oracle', 'sqlserver']) | list %}
+{%- if outside %}
+
+# floci does not run these: the containers of the local stack stand in for them.
+external_databases = {
+{%- set names = outside | map(attribute='env') | list %}
+{%- for d in outside %}
+  {{ '%-*s' | format(names | map('length') | max, d.env) }} = { host = "{{ app_name }}-{{ d.service }}", port = {{ d.port }}, user = "{{ d.user }}", tls = false }
+{%- endfor %}
+}
+{%- endif %}

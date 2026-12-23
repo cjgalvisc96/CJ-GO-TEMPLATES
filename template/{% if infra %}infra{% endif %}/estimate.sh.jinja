@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Plan an environment from nothing and price it: infra/estimate.sh dev. It talks to no AWS account:
+# a throwaway floci answers the questions that the plan asks.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+environment=$1
+[ -f "environments/$environment/terraform.tfvars" ] || { echo "Unknown environment '$environment'" >&2; exit 1; }
+
+work=$(mktemp -d)
+floci=$({{ container }} run -d --rm -p 127.0.0.1::4566 "$(sed -n 's/^ *image: *//p' local/compose.yml)")
+trap '{{ container }} stop "$floci" >/dev/null; rm -rf "$work"' EXIT
+port=$({{ container }} port "$floci" 4566/tcp | head -1 | sed 's/.*://')
+unset AWS_PROFILE AWS_SESSION_TOKEN
+export AWS_ENDPOINT_URL="http://127.0.0.1:$port" AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
+export AWS_REGION=us-east-1 TF_DATA_DIR="$work/data"
+curl -fs -o /dev/null --retry 30 --retry-all-errors --retry-delay 1 "$AWS_ENDPOINT_URL"
+
+cp stack/*.tf "$work"
+sed -i.bak '/backend "s3"/d' "$work/versions.tf" # nothing to remember
+# Run from here, inside the project, so that mise finds the versions in mise.toml.
+{{ 'terraform' if infra_engine == 'terragrunt' else 'tofu' }} -chdir="$work" init -input=false >/dev/null
+{{ 'terraform' if infra_engine == 'terragrunt' else 'tofu' }} -chdir="$work" plan -input=false -out=plan -var-file="$PWD/environments/$environment/terraform.tfvars" >/dev/null
+{{ 'terraform' if infra_engine == 'terragrunt' else 'tofu' }} -chdir="$work" show -json plan | python3 cost.py "$environment"

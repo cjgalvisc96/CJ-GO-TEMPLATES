@@ -13,9 +13,9 @@ cached after that.
 |------|--------------|
 | `task env:create` | Download the modules, seed `.env` |
 | `task run` | Run the API on the host with hot reload (needs the database up) |
-| `task {{ container }}:up` | Start {{ db_title }} and the API in containers |
+| `task {{ container }}:up` | Start {{ db_titles }} and the API in containers |
 | `task fix:linter` | Auto-fix lint issues and format |
-{%- if db == 'postgres' %}
+{%- if db_family == 'pgx' %}
 | `task sqlc:generate` | Regenerate the Go code after editing a `queries.sql` |
 {%- endif %}
 | `task check:all` | Every gate |
@@ -26,13 +26,13 @@ cached after that.
 | Tier | Path | What it covers |
 |------|------|----------------|
 | Unit | next to the code (`internal/**/*_test.go`) | Domain and use cases with in-memory fakes — no I/O |
-| Integration | `tests/integration` | Repositories and the HTTP API against a real {{ db_title }} |
+| Integration | `tests/integration` | Repositories and the HTTP API against real {{ db_titles }} |
 | Architecture | `tests/architecture` | The layer boundaries, and that the agent harness matches the project |
 
-Integration tests start a throwaway **{{ db_title }}** container
+Integration tests start a throwaway **{{ db_titles }}**
 ([Testcontainers](https://golang.testcontainers.org/)) and remove it afterwards; only
-{{ 'Podman' if container == 'podman' else 'Docker' }} has to be running. Each test works in {{ {'postgres': 'its own database, created by the real migrations', 'mongo': 'its own database'}[db] }}, so they
-run in parallel. Set `TEST_DATABASE_URL` to use a running server instead, as the CI does{{ '' if git_repo == 'gitlab' else ' on platforms without Docker' }}.
+{{ 'Podman' if container == 'podman' else 'Docker' }} has to be running. Each test works in {{ 'its own database' if db == 'mongo' else 'its own ' ~ ('schema' if db == 'oracle' else 'database') ~ ', created by the real migrations' }}, so they
+run in parallel. Set {{ databases | map(attribute='check') | map('upper') | map('regex_replace', '^(.*)$', '`TEST_\\1_URL`') | join(', ') }} to use a running server instead, as the CI does{{ '' if git_repo == 'gitlab' else ' on platforms without Docker' }}.
 {%- if container == 'podman' %}
 
 Testcontainers talks to Podman through its Docker-compatible socket; enable it once with
@@ -54,7 +54,7 @@ Run one test with `go test ./tests/integration -run TestDummyRoundTrip -v`.
 | `task check:linter` | golangci-lint (lint, import order, format) |
 | `task check:build` | the Go compiler, and `go mod tidy` |
 | `task check:deadcode` | deadcode |
-{%- if db == 'postgres' %}
+{%- if db_family == 'pgx' %}
 | `task check:sqlc` | sqlc: the generated queries are up to date |
 {%- endif %}
 | `task check:sast` | gosec: insecure Go code |

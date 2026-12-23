@@ -15,7 +15,9 @@ import (
 
 func TestLoadReadsTheEnvironment(t *testing.T) {
 	t.Setenv("OWNER", "prod")
-	t.Setenv("DB_PASSWORD", "s3cret")
+{%- for d in databases %}
+	t.Setenv("{{ d.env }}_PASSWORD", "s3cret")
+{%- endfor %}
 {%- if auth %}
 	t.Setenv("JWT_SECRET", strings.Repeat("s", 32))
 {%- endif %}
@@ -45,14 +47,16 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 }
 
 func TestOnlyTheLocalEnvironmentAcceptsTheDevelopmentSecrets(t *testing.T) {
-	t.Setenv("DB_PASSWORD", "changeme")
+{%- for d in databases %}
+	t.Setenv("{{ d.env }}_PASSWORD", "{{ d.password }}")
+{%- endfor %}
 {%- if auth %}
 	t.Setenv("JWT_SECRET", "changeme-only-for-local-development")
 {%- endif %}
 	for _, owner := range []string{"dev", "prod"} {
 		t.Setenv("OWNER", owner)
 		_, err := config.Load()
-		require.ErrorContains(t, err, "DB_PASSWORD{{ ', JWT_SECRET' if auth else '' }}: set a real value")
+		require.ErrorContains(t, err, "{{ ((databases | map(attribute='env') | map('regex_replace', '$', '_PASSWORD') | list) + (['JWT_SECRET'] if auth else [])) | sort | join(', ') }}: set a real value")
 	}
 
 	t.Setenv("OWNER", "local")
@@ -66,17 +70,29 @@ func TestLoadRejectsAShortTokenSecret(t *testing.T) {
 	require.ErrorContains(t, err, "JWT_SECRET")
 }
 {% endif %}
-func TestDatabaseDSNEscapesCredentials(t *testing.T) {
-	cfg := config.Config{
-		DBUser: "u", DBPassword: "p@ss/word", DBHost: "h", DBPort: 1, DBName: "d",
-{%- if db == 'postgres' %} DBSSLMode: "require",
-{%- else %} DBAuthSource: "admin",
+func TestTheDSNsEscapeTheCredentials(t *testing.T) {
+	plain := config.Database{Host: "h", Port: 1, Name: "d", User: "u", Password: "p@ss/word"{{ ', AuthSource: "admin"' if has_mongo else '' }}}
+	secure := plain
+	secure.TLS = true
+{%- if has_pgx %}
+	assert.Equal(t, "postgres://u:p%40ss%2Fword@h:1/d?sslmode=disable", plain.PostgresDSN())
+	assert.Equal(t, "postgres://u:p%40ss%2Fword@h:1/d?sslmode=verify-full", secure.PostgresDSN())
 {%- endif %}
-	}
-{%- if db == 'postgres' %}
-	assert.Equal(t, "postgres://u:p%40ss%2Fword@h:1/d?sslmode=require", cfg.DatabaseDSN())
-{%- else %}
-	assert.Equal(t, "mongodb://u:p%40ss%2Fword@h:1/?authSource=admin", cfg.DatabaseDSN())
+{%- if has_mongo %}
+	assert.Equal(t, "mongodb://u:p%40ss%2Fword@h:1/?authSource=admin", plain.MongoDSN())
+	assert.Equal(t, "mongodb://u:p%40ss%2Fword@h:1/?authSource=admin&retryWrites=false&tls=true", secure.MongoDSN())
+{%- endif %}
+{%- if 'clickhouse' in [db] + extra_dbs %}
+	assert.Equal(t, "http://u:p%40ss%2Fword@h:1/d", plain.ClickHouseDSN())
+	assert.Equal(t, "https://u:p%40ss%2Fword@h:1/d?secure=true", secure.ClickHouseDSN())
+{%- endif %}
+{%- if 'oracle' in [db] + extra_dbs %}
+	assert.Equal(t, "oracle://u:p%40ss%2Fword@h:1/d", plain.OracleDSN())
+	assert.Equal(t, "oracle://u:p%40ss%2Fword@h:1/d?SSL=true&SSL+VERIFY=true", secure.OracleDSN())
+{%- endif %}
+{%- if 'sqlserver' in [db] + extra_dbs %}
+	assert.Equal(t, "sqlserver://u:p%40ss%2Fword@h:1?TrustServerCertificate=true&database=d&encrypt=true", plain.SQLServerDSN())
+	assert.Equal(t, "sqlserver://u:p%40ss%2Fword@h:1?TrustServerCertificate=false&database=d&encrypt=true", secure.SQLServerDSN())
 {%- endif %}
 }
 

@@ -2,8 +2,7 @@
 # Run the real stack of a generated app: build, migrate, start, smoke test, check the
 # migrations and the production image, stop.
 #
-#   task test:stack [FRAMEWORK=echo] [DB=mongo] [DB_MIGRATION=atlas] [CONTAINER=podman]
-#                   [OBSERVABILITY_ENGINE=datadog]
+#   task test:stack [FRAMEWORK=echo] [DB=mongo,clickhouse] [CONTAINER=podman] ...
 #
 # It publishes ports 1xxxx (PORT_PREFIX=3 for 3xxxx), so it can run next to a real stack.
 set -euo pipefail
@@ -28,10 +27,10 @@ trap cleanup EXIT
 
 APP="$app" OUTPUT="$workdir" OWNER=local TEMPLATE=local "$TEMPLATE_DIR/scripts/create-app.sh"
 # The generator's variables are also settings of the generated app: keep them out of it.
-unset APP FRAMEWORK DB DB_NAME DB_MIGRATION AUTH AUTH_ENGINE AUTHORIZATION AUTHORIZATION_ENGINE CONTAINER OWNER OBSERVABILITY OBSERVABILITY_ENGINE
+unset APP FRAMEWORK GO_VERSION MODULE GIT_REPO DB DB_NAME DB_MIGRATION AUTH AUTH_ENGINE AUTHORIZATION AUTHORIZATION_ENGINE CONTAINER OWNER OBSERVABILITY OBSERVABILITY_ENGINE INFRA INFRA_ENGINE GITOPS GITOPS_ENGINE
 
 cd "$project"
-sed -i -E "s/^(HOST_[A-Z_]+_PORT|DB_PORT)=[0-9]?([0-9]{4})\$/\1=${PORT_PREFIX:-1}\2/" .env
+sed -i -E "s/^(HOST_[A-Z_]+_PORT|[A-Z]+_PORT)=[0-9]?([0-9]{4})\$/\1=${PORT_PREFIX:-1}\2/" .env
 
 task "$engine:up"
 task "$engine:smoke"

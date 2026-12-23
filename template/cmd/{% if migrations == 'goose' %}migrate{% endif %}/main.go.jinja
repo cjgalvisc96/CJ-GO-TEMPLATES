@@ -11,7 +11,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // the "pgx" driver of database/sql
+{% set driver = {'clickhouse': 'clickhouse', 'oracle': 'oracle', 'sqlserver': 'sqlserver'}.get(db, 'pgx') %}
+{%- set package = {'clickhouse': 'github.com/ClickHouse/clickhouse-go/v2', 'oracle': 'github.com/sijms/go-ora/v2', 'sqlserver': 'github.com/microsoft/go-mssqldb'}.get(db, 'github.com/jackc/pgx/v5/stdlib') -%}
+{{ '\n' }}	_ "{{ package }}" // the "{{ driver }}" driver of database/sql
 
 	"{{ module_path }}/internal/core/config"
 	"{{ module_path }}/internal/core/logging"
@@ -35,7 +37,12 @@ func run(args []string) error {
 	}
 	slog.SetDefault(logging.New(os.Stderr, cfg.LogLevel))
 
-	db, err := sql.Open("pgx", cfg.DatabaseDSN())
+{%- if db == 'sqlserver' %}
+	if err := createDatabase(ctx, cfg.DB); err != nil {
+		return err
+	}
+{%- endif %}
+	db, err := sql.Open("{{ driver }}", cfg.DB.{{ databases[0].dsn }}())
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
@@ -72,3 +79,23 @@ func run(args []string) error {
 		return fmt.Errorf("unknown command %q (use up, down or status)", command)
 	}
 }
+{%- if db == 'sqlserver' %}
+
+// createDatabase exists because a new server has no database of ours, and SQL Server does not
+// create one on request.
+func createDatabase(ctx context.Context, settings config.Database) error {
+	name := settings.Name
+	settings.Name = "master"
+	master, err := sql.Open("sqlserver", settings.SQLServerDSN())
+	if err != nil {
+		return fmt.Errorf("open the server: %w", err)
+	}
+	defer func() { _ = master.Close() }()
+	_, err = master.ExecContext(ctx,
+		`IF DB_ID(@p1) IS NULL BEGIN DECLARE @sql nvarchar(300) = N'CREATE DATABASE ' + QUOTENAME(@p1); EXEC (@sql) END`, name)
+	if err != nil {
+		return fmt.Errorf("create the database: %w", err)
+	}
+	return nil
+}
+{%- endif %}

@@ -1,0 +1,30 @@
+# floci: AWS on this machine, free and without an account. Started by `task infra:up`.
+# It starts real containers (databases, tasks{{ ', the cluster' if gitops else '' }}) through the engine's socket.
+name: {{ app_name }}-floci
+
+services:
+  floci:
+    image: docker.io/floci/floci:2.7.0
+    container_name: {{ app_name }}-floci
+    environment:
+      FLOCI_HOSTNAME: {{ app_name }}-floci
+      FLOCI_DOCKER_NETWORK: {{ app_name }}-net
+      FLOCI_SERVICES_DOCKER_NETWORK: {{ app_name }}-net
+{%- if gitops %}
+      FLOCI_TLS_ENABLED: "true" # pods get AWS credentials over it
+      # A registry of its own, which `task infra:down` stops. Its volume is shared by every floci project.
+      FLOCI_SERVICES_ECR_REGISTRY_CONTAINER_NAME: {{ app_name }}-registry
+{%- endif %}
+    ports:
+      - "127.0.0.1:${HOST_FLOCI_PORT:-4566}:4566"
+{%- if not gitops %}
+      - "127.0.0.1:${HOST_ALB_PORT:-8080}:80"
+{%- endif %}
+    volumes:
+      - ${CONTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+    networks: [{{ app_name }}-net]
+
+networks:
+  {{ app_name }}-net:
+    name: {{ app_name }}-net
+    external: true

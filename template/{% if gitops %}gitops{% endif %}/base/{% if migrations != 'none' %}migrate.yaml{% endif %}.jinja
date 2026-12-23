@@ -1,0 +1,50 @@
+# Argo CD runs this once per version, before the deployment (sync wave 0) changes. If it fails, the
+# old version keeps running.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ app_name }}-migrate
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: {{ app_name }}
+{%- if migrations == 'atlas' %}
+          command: ["atlas", "migrate", "apply", "--config", "file://migrations/atlas.hcl", "--env", "deployed"]
+{%- else %}
+          command: ["migrate", "up"]
+{%- endif %}
+          envFrom:
+            - configMapRef:
+                name: {{ app_name }}
+            - secretRef:
+                name: {{ app_name }}
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

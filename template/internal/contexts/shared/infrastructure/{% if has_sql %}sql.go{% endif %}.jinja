@@ -1,0 +1,130 @@
+{%- set complete = observability == 'complete' -%}
+{%- set engines = [db] + extra_dbs -%}
+package infrastructure
+
+import (
+	"context"
+	"database/sql"
+{%- if complete %}
+	"errors"
+{%- endif %}
+	"fmt"
+{%- if complete %}
+	"strings"
+{%- endif %}
+{% if 'clickhouse' in engines %}
+	_ "github.com/ClickHouse/clickhouse-go/v2" // the "clickhouse" driver
+{%- endif %}
+{%- if complete %}
+	"github.com/XSAM/otelsql"
+{%- endif %}
+{%- if 'sqlserver' in engines %}
+	_ "github.com/microsoft/go-mssqldb" // the "sqlserver" driver
+{%- endif %}
+{%- if 'oracle' in engines %}
+	_ "github.com/sijms/go-ora/v2" // the "oracle" driver
+{%- endif %}
+{%- if complete %}
+	"go.opentelemetry.io/otel/attribute"
+{%- endif %}
+)
+
+// SQLQuerier runs SQL, on the pool or on a transaction.
+type SQLQuerier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// SQLDatabase is a connection pool of database/sql and the Unit of Work on top of it.
+type SQLDatabase struct {
+	pool *sql.DB
+{%- if 'clickhouse' in engines %}
+	// ClickHouse has no transactions: there, each statement is permanent as soon as it runs.
+	transactional bool
+{%- endif %}
+}
+
+// NewSQLDatabase opens a pool; connections are made on first use.
+func NewSQLDatabase(driver, dsn string, maxConns int) (*SQLDatabase, error) {
+{%- if complete %}
+	// One client span per statement, inside the request's trace.
+	system := otelsql.WithAttributes(attribute.String("db.system.name", driver))
+	pool, err := otelsql.Open(driver, dsn, system,
+		otelsql.WithSpanNameFormatter(spanName),
+		otelsql.WithSpanOptions(otelsql.SpanOptions{
+			DisableErrSkip: true, OmitConnResetSession: true, OmitConnPrepare: true, OmitRows: true,
+			OmitConnectorConnect: true,
+		}),
+	)
+{%- else %}
+	pool, err := sql.Open(driver, dsn)
+{%- endif %}
+	if err != nil {
+		return nil, fmt.Errorf("open the database pool: %w", err)
+	}
+	pool.SetMaxOpenConns(maxConns)
+	pool.SetMaxIdleConns(maxConns)
+{%- if complete %}
+	if _, err := otelsql.RegisterDBStatsMetrics(pool, system); err != nil {
+		return nil, errors.Join(fmt.Errorf("measure the database pool: %w", err), pool.Close())
+	}
+{%- endif %}
+	return &SQLDatabase{pool: pool{{ ', transactional: driver != "clickhouse"' if 'clickhouse' in engines else '' }}}, nil
+}
+{%- if complete %}
+
+// spanName is the verb of the statement: SELECT, INSERT…
+func spanName(_ context.Context, method otelsql.Method, query string) string {
+	if verb, _, _ := strings.Cut(strings.TrimSpace(query), " "); verb != "" {
+		return strings.ToUpper(verb)
+	}
+	return string(method)
+}
+{%- endif %}
+
+// sqlTransaction is the context key of the transaction in progress on one database.
+type sqlTransaction struct{ database *SQLDatabase }
+
+// Querier returns the transaction in progress, or the pool outside of one. Repositories
+// call it for every statement, so they take part in the caller's Unit of Work.
+func (d *SQLDatabase) Querier(ctx context.Context) SQLQuerier {
+	if tx, ok := ctx.Value(sqlTransaction{d}).(*sql.Tx); ok {
+		return tx
+	}
+	return d.pool
+}
+
+// Do implements application.UnitOfWork.
+func (d *SQLDatabase) Do(ctx context.Context, fn func(ctx context.Context) error) error {
+{%- if 'clickhouse' in engines %}
+	if !d.transactional {
+		return fn(ctx)
+	}
+{%- endif %}
+	if _, nested := ctx.Value(sqlTransaction{d}).(*sql.Tx); nested {
+		return fn(ctx)
+	}
+	tx, err := d.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin a transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // does nothing after a commit
+	if err := fn(context.WithValue(ctx, sqlTransaction{d}, tx)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit the transaction: %w", err)
+	}
+	return nil
+}
+
+// Ping checks that the database answers.
+func (d *SQLDatabase) Ping(ctx context.Context) error {
+	return d.pool.PingContext(ctx)
+}
+
+// Close closes the connections.
+func (d *SQLDatabase) Close(context.Context) error {
+	return d.pool.Close()
+}

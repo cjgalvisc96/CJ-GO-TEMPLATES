@@ -25,10 +25,24 @@ CMD ["air", "-c", ".air.toml"]
 FROM base AS builder
 COPY . .
 RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/ ./cmd/...
+{%- if infra %}
+# The certificates of the AWS databases, so that connections to them are verified (<DB>_TLS=true).
+ADD https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /tmp/rds.pem
+RUN cat /etc/ssl/certs/ca-certificates.crt /tmp/rds.pem > /tmp/ca-certificates.crt
+{%- endif %}
 
 # --- Prod: nothing but the binaries, as a non-root user ----------------------
 FROM gcr.io/distroless/static-debian12:nonroot AS prod
 COPY --from=builder /out/ /usr/local/bin/
+{%- if infra %}
+COPY --from=builder /tmp/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+{%- endif %}
+{%- if migrations == 'atlas' and (infra or gitops) %}
+# The deployment runs the migrations with this same image.
+COPY --from=docker.io/arigaio/atlas:1.4.8-community /atlas /usr/local/bin/atlas
+WORKDIR /app
+COPY migrations ./migrations
+{%- endif %}
 USER nonroot
 EXPOSE 8000
 CMD ["api"]

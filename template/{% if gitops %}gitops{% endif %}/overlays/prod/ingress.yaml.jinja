@@ -1,0 +1,53 @@
+{%- if infra -%}
+# EKS turns this into an Application Load Balancer.
+apiVersion: eks.amazonaws.com/v1
+kind: IngressClassParams
+metadata:
+  name: alb
+spec:
+  scheme: internet-facing
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: alb
+spec:
+  controller: eks.amazonaws.com/alb
+  parameters:
+    apiGroup: eks.amazonaws.com
+    kind: IngressClassParams
+    name: alb
+---
+{% endif -%}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ app_name }}
+{%- if infra %}
+  annotations:
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/healthcheck-path: /
+    # HTTPS: set the certificate (ACM), and open 443.
+    # alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:…
+    # alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    # alb.ingress.kubernetes.io/ssl-redirect: "443"
+{%- endif %}
+spec:
+{%- if infra %}
+  ingressClassName: alb
+  rules:
+    - http:
+{%- else %}
+  # The cluster's default ingress class. HTTPS: add `tls` as your cluster provides certificates.
+  rules:
+    - host: {{ app_name }}.example.com
+      http:
+{%- endif %}
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ app_name }}
+                port:
+                  name: http

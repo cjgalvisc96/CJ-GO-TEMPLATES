@@ -4,6 +4,10 @@ package container
 
 import (
 	"context"
+{%- if extra_dbs %}
+	"errors"
+	"sync"
+{%- endif %}
 {%- if auth %}
 	"time"
 {%- endif %}
@@ -19,7 +23,9 @@ import (
 // Container holds the wired application.
 type Container struct {
 	Config   config.Config
-	Database *infrastructure.Database
+{%- for d in databases %}
+	{{ d.field }} *infrastructure.{{ d.type }}
+{%- endfor %}
 	Events   *infrastructure.EventBus
 {%- if auth %}
 	Auth     *auth.Module
@@ -28,18 +34,24 @@ type Container struct {
 }
 
 // New wires the application. It does not wait for the database: /health reports its state.
-func New(ctx context.Context, cfg config.Config) (*Container, error) {
-	database, err := infrastructure.NewDatabase(ctx, cfg.
-{%- if db == 'postgres' %}DatabaseDSN(), cfg.DBMaxConns
-{%- else %}DatabaseDSN(), cfg.DBName
+func New({{ 'ctx' if has_pgx else '_' }} context.Context, cfg config.Config) (*Container, error) {
+{%- for d in databases %}
+{%- set name = d.check | replace('sqlserver', 'sqlServer') | replace('clickhouse', 'clickHouse') %}
+	{{ name }}, err := infrastructure.New{{ d.type }}(
+{%- if d.family == 'pgx' %}ctx, cfg.{{ d.config }}.{{ d.dsn }}(), cfg.{{ d.config }}.MaxConns
+{%- elif d.family == 'mongo' %}cfg.{{ d.config }}.{{ d.dsn }}(), cfg.{{ d.config }}.Name
+{%- else %}"{{ d.engine }}", cfg.{{ d.config }}.{{ d.dsn }}(), int(cfg.{{ d.config }}.MaxConns)
 {%- endif %})
 	if err != nil {
 		return nil, err
 	}
+{%- endfor %}
 	events := infrastructure.NewEventBus()
 	return &Container{
 		Config:   cfg,
-		Database: database,
+{%- for d in databases %}
+		{{ d.field }}: {{ d.check | replace('sqlserver', 'sqlServer') | replace('clickhouse', 'clickHouse') }},
+{%- endfor %}
 		Events:   events,
 		Dummy:    dummy.NewModule(database, events),
 {%- if auth %}
@@ -51,7 +63,56 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	}, nil
 }
 
+{% if extra_dbs -%}
+type connection interface {
+	Ping(ctx context.Context) error
+	Close(ctx context.Context) error
+}
+
+// databases lists every database by the name /health reports it under.
+func (c *Container) databases() map[string]connection {
+	return map[string]connection{
+{%- for d in databases %}
+		"{{ d.check }}": c.{{ d.field }},
+{%- endfor %}
+	}
+}
+
+// Ping checks every database at the same time and says how each one answered, by its name.
+func (c *Container) Ping(ctx context.Context) map[string]error {
+	var (
+		answers = map[string]error{}
+		mutex   sync.Mutex
+		pings   sync.WaitGroup
+	)
+	for name, database := range c.databases() {
+		pings.Go(func() {
+			err := database.Ping(ctx)
+			mutex.Lock()
+			defer mutex.Unlock()
+			answers[name] = err
+		})
+	}
+	pings.Wait()
+	return answers
+}
+
+// Close releases the connections of every database.
+func (c *Container) Close(ctx context.Context) error {
+	var failures []error
+	for _, database := range c.databases() {
+		failures = append(failures, database.Close(ctx))
+	}
+	return errors.Join(failures...)
+}
+{%- else -%}
+// Ping checks the database and says how it answered, by the name /health reports it under.
+func (c *Container) Ping(ctx context.Context) map[string]error {
+	return map[string]error{"database": c.Database.Ping(ctx)}
+}
+
 // Close releases the database connections.
 func (c *Container) Close(ctx context.Context) error {
 	return c.Database.Close(ctx)
 }
+{%- endif %}

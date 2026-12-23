@@ -1,0 +1,38 @@
+{%- set oracle, clickhouse, sqlserver = db == 'oracle', db == 'clickhouse', db == 'sqlserver' -%}
+{%- set instant = {'oracle': 'TIMESTAMP(6) WITH TIME ZONE', 'clickhouse': "DateTime64(6, 'UTC')", 'sqlserver': 'datetimeoffset(6)'}.get(db) -%}
+{%- set now = {'oracle': 'SYSTIMESTAMP', 'clickhouse': 'now64(6)', 'sqlserver': 'SYSDATETIMEOFFSET()'}.get(db) -%}
+{%- set string = {'oracle': 'VARCHAR2(%d CHAR)', 'clickhouse': 'String', 'sqlserver': 'nvarchar(%d)'}.get(db) -%}
+-- Baseline schema: dummies. Every table carries the same base columns: a prefixed id,
+-- timestamps and a soft-delete mark.
+
+{% if db_family == 'pgx' -%}
+-- +goose Up
+CREATE TABLE dummies (
+    id          varchar(64) PRIMARY KEY,
+    name        varchar(200) NOT NULL,
+    description text         NOT NULL,
+    created_at  timestamptz  NOT NULL DEFAULT now(),
+    updated_at  timestamptz  NOT NULL DEFAULT now(),
+    deleted_at  timestamptz
+);
+CREATE INDEX ix_dummies_deleted_at ON dummies (deleted_at);
+
+-- +goose Down
+DROP TABLE dummies;
+{%- else -%}
+-- +goose Up
+CREATE TABLE dummies (
+    id {{ string if clickhouse else string % 64 }}{{ '' if clickhouse else ' PRIMARY KEY' }},
+    name {{ string if clickhouse else string % 200 ~ ' NOT NULL' }},
+    description {{ 'CLOB' if oracle else 'String' if clickhouse else 'nvarchar(max) NOT NULL' }},{{ ' -- Oracle stores an empty string as NULL' if oracle else '' }}
+    created_at {{ instant }} DEFAULT {{ now }}{{ '' if clickhouse else ' NOT NULL' }},
+    updated_at {{ instant }} DEFAULT {{ now }}{{ '' if clickhouse else ' NOT NULL' }},
+    deleted_at {{ 'Nullable(' ~ instant ~ ')' if clickhouse else instant }}
+){{ ' ENGINE = MergeTree ORDER BY id' if clickhouse else '' }};
+{%- if sqlserver %}
+CREATE INDEX ix_dummies_deleted_at ON dummies (deleted_at);
+{%- endif %}
+
+-- +goose Down
+DROP TABLE dummies;
+{%- endif %}

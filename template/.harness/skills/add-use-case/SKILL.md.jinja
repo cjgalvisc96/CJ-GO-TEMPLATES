@@ -27,7 +27,7 @@ reference.
 If the use case changes state the aggregate should own, add the behaviour (and its invariants) to
 the entity in `domain/`, returning an error from `domain/errors.go`. If it needs new persistence,
 add the method to the port and implement it in `infrastructure/repository.go`
-{%- if db == 'postgres' %}
+{%- if db_family == 'pgx' %}
 (write the SQL in `queries.sql`, then `task sqlc:generate`)
 {%- endif %}.
 

@@ -1,0 +1,36 @@
+# Development: small, and cheap to delete.
+environment  = "dev"
+region       = "us-east-1"
+vpc_cidr     = "10.10.0.0/16"
+protect_data = false
+backup_days  = 1
+
+# Databases
+{%- set ns = namespace(width=0) %}
+{%- for d in databases if d.engine != 'clickhouse' %}
+{%- set ns.width = [ns.width, (d.var ~ ('_capacity' if d.engine == 'aurora' else '_instance_class')) | length] | max %}
+{%- endfor %}
+{%- for d in databases %}
+{%- if d.engine == 'postgres' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_instance_class') }} = "db.t4g.micro"
+{%- elif d.engine == 'oracle' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_instance_class') }} = "db.t3.small"
+{%- elif d.engine == 'sqlserver' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_instance_class') }} = "db.t3.small"
+{%- elif d.engine == 'mongo' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_instance_class') }} = "db.t4g.medium"
+{%- elif d.engine == 'aurora' %}
+{{ '%-*s' | format(ns.width, d.var ~ '_capacity') }} = { min = 0, max = 2 }
+{%- endif %}
+{%- endfor %}
+{%- if 'clickhouse' in [db] + extra_dbs %}
+
+# AWS has no managed ClickHouse: name the server to use, e.g. of ClickHouse Cloud. Its password
+# goes in TF_VAR_external_passwords the first time: see docs/deployment.md.
+external_databases = {
+{%- set names = [''] %}
+{%- for d in databases if d.engine == 'clickhouse' %}
+  {{ '%-*s' | format(names | map('length') | max, d.env) }} = { host = "CHANGE-ME.clickhouse.cloud", port = 8443, user = "default" }
+{%- endfor %}
+}
+{%- endif %}

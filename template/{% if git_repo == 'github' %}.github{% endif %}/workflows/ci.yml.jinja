@@ -1,21 +1,20 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+  workflow_call: # by cd.yml, on every push to main
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-{% raw %}${{ github.ref }}{% endraw %}
-  cancel-in-progress: true
+  cancel-in-progress: {% raw %}${{ github.event_name == 'pull_request' }}{% endraw %}
 
 # Every gate is its own job: they run in parallel and report independently, so one failure
 # never hides another. Each job runs the same Taskfile target you run locally. The
-# integration tests start their own {{ db_title }} container. Actions are pinned by commit;
+# integration tests start their own {{ db_titles }}. Actions are pinned by commit;
 # Renovate updates them.
 jobs:
   check:
@@ -31,7 +30,7 @@ jobs:
           - check:build
           - check:deadcode
           - check:architecture
-{%- if db == 'postgres' %}
+{%- if db_family == 'pgx' %}
           - check:sqlc
 {%- endif %}
           - check:sast
@@ -41,6 +40,12 @@ jobs:
           - atlas:check
 {%- endif %}
           - docs:build
+{%- if infra %}
+          - infra:check
+{%- endif %}
+{%- if gitops %}
+          - gitops:check
+{%- endif %}
           - check:vulnerabilities
           - test:coverage
     steps:

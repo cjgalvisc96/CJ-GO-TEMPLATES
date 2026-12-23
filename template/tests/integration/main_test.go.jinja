@@ -1,14 +1,22 @@
-// Package integration_test runs the repositories and the HTTP API against a real {{ db_title }}.
+// Package integration_test runs the repositories and the HTTP API against {{ 'real databases' if extra_dbs else 'a real ' ~ db_title }}.
 //
-// The tests start a throwaway {{ db_title }} container. Set TEST_DATABASE_URL to use a running
-// one instead, e.g. a CI service.
+// The tests start {{ 'throwaway containers' if extra_dbs else 'a throwaway container' }}. Set {{ databases | map(attribute='check') | map('upper') | map('regex_replace', '^(.*)$', 'TEST_\\1_URL') | join(', ') }} to use {{ 'running ones' if extra_dbs else 'a running one' }}
+// instead, e.g. a CI service.
 package integration_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+{%- if extra_dbs %}
+	"maps"
+{%- endif %}
 	"os"
+{%- if extra_dbs %}
+	"slices"
+{%- endif %}
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -17,36 +25,72 @@ import (
 	"{{ module_path }}/internal/core/container"
 )
 
-var databaseURL = os.Getenv("TEST_DATABASE_URL")
-
 func TestMain(m *testing.M) {
 	os.Exit(run(m))
 }
 
 func run(m *testing.M) int {
-	if databaseURL == "" {
-		ctx := context.Background()
-		database, err := startDatabase(ctx)
-		defer func() { _ = testcontainers.TerminateContainer(database) }()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "cannot start {{ db_title }} (is {{ container | capitalize }} running?):", err)
-			return 1
-		}
-		databaseURL, err = database.PortEndpoint(ctx, databasePort, databaseScheme)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
+	containers, err := startServers(context.Background())
+	for _, server := range containers {
+		defer func() { _ = testcontainers.TerminateContainer(server) }()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cannot start the databases (is {{ container | capitalize }} running?):", err)
+		return 1
+	}
+	if err := waitForServers(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, "the databases do not answer:", err)
+		return 1
 	}
 	return m.Run()
+}
+
+// waitForServers is for the servers of a CI service, which may accept connections before queries.
+func waitForServers(ctx context.Context) error {
+	app, err := container.New(ctx, config.Config{
+{%- for d in databases %}
+		{{ d.config }}: servers["{{ d.check }}"].settings,
+{%- endfor %}
+	})
+	if err != nil {
+		return err
+	}
+	for range 180 {
+{%- if extra_dbs %}
+		if err = errors.Join(slices.Collect(maps.Values(app.Ping(ctx)))...); err == nil {
+{%- else %}
+		if err = app.Database.Ping(ctx); err == nil {
+{%- endif %}
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	return errors.Join(err, app.Close(ctx))
 }
 
 // newApp wires the application on a database of its own, so tests can run in parallel.
 func newApp(t *testing.T) *container.Container {
 	t.Helper()
-	app := wire(t, newDatabaseConfig(t))
+	app := wire(t, newConfig(t))
 	prepareDatabase(t, app)
 	return app
+}
+
+// newConfig is the settings of an application on an empty database of its own.
+func newConfig(t *testing.T) config.Config {
+	t.Helper()
+	return config.Config{
+		AppName: "{{ app_name }}", CORSAllowOrigins: "*",
+		DB: isolate(t, servers["database"].settings),
+{%- for d in databases if not d.main %}
+		{{ d.config }}: servers["{{ d.check }}"].settings,
+{%- endfor %}
+	}
+}
+
+func unreachable(cfg config.Config) config.Config {
+	cfg.DB.Port = 1
+	return cfg
 }
 
 func wire(t *testing.T, cfg config.Config) *container.Container {

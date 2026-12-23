@@ -14,32 +14,10 @@ tasks:
       Scaffold a new modular-monolith application from this template.
 
         task create-app APP=my-app
-        task create-app APP=my-app FRAMEWORK=gin GO_VERSION=1.27.5 GIT_REPO=gitlab
-        task create-app APP=my-app FRAMEWORK=chi MODULE=github.com/acme/my-app OUTPUT=~/code DESCRIPTION="Billing service"
+        task create-app APP=my-app FRAMEWORK=echo OUTPUT=~/code DESCRIPTION="Billing service"
+        task create-app APP=my-app DB=postgres,clickhouse INFRA=true GITOPS=true GIT_REPO=github
 
-      APP             application name in kebab-case (required)
-      FRAMEWORK       gin | echo | chi | fiber (default: gin)
-      MODULE          Go module path, e.g. github.com/acme/my-app (default: APP)
-      GO_VERSION      Go version, 1.26 or newer, as 1.x or 1.x.y (default: 1.27.5)
-      GIT_REPO        github | gitlab: which CI pipeline to generate (default: gitlab)
-      DB              postgres | mongo (default: postgres)
-      DB_NAME         database name (default: APP with underscores)
-      DB_MIGRATION    goose | atlas: migration tool for PostgreSQL (default: goose)
-      AUTH            true | false: users, registration and login (default: false)
-      AUTH_ENGINE     jwt (default: jwt)
-      AUTHORIZATION   true | false: what each user may do; needs AUTH=true (default: false)
-      AUTHORIZATION_ENGINE  rbac (default: rbac)
-      CONTAINER       docker | podman: engine used by the local stack (default: docker)
-      OWNER           local | dev | prod: the environment (default: local)
-      OBSERVABILITY   simple | complete: HTTP traces and metrics, or also database spans,
-                      logs, /metrics and more dashboards (default: complete)
-      OBSERVABILITY_ENGINE  grafana | datadog: where telemetry goes (default: grafana)
-      OUTPUT          parent directory; the project goes in OUTPUT/APP (default: next to this repo)
-      DEST            exact project directory instead, e.g. a freshly cloned empty repository
-      DESCRIPTION     one-line project description
-      SETUP=false     only render the files (skip go mod tidy, .env, git init and the first commit)
-      TEMPLATE=local  render this checkout, uncommitted changes included, instead of the
-                      published template
+      `task create-app` without APP describes every variable.
     env:
       APP: "{{.APP}}"
       FRAMEWORK: "{{.FRAMEWORK}}"
@@ -57,6 +35,10 @@ tasks:
       OWNER: "{{.OWNER}}"
       OBSERVABILITY: "{{.OBSERVABILITY}}"
       OBSERVABILITY_ENGINE: "{{.OBSERVABILITY_ENGINE}}"
+      INFRA: "{{.INFRA}}"
+      INFRA_ENGINE: "{{.INFRA_ENGINE}}"
+      GITOPS: "{{.GITOPS}}"
+      GITOPS_ENGINE: "{{.GITOPS_ENGINE}}"
       OUTPUT: "{{.OUTPUT}}"
       DEST: "{{.DEST}}"
       DESCRIPTION: "{{.DESCRIPTION}}"
@@ -83,6 +65,10 @@ tasks:
       OWNER: "{{.OWNER}}"
       OBSERVABILITY: "{{.OBSERVABILITY}}"
       OBSERVABILITY_ENGINE: "{{.OBSERVABILITY_ENGINE}}"
+      INFRA: "{{.INFRA}}"
+      INFRA_ENGINE: "{{.INFRA_ENGINE}}"
+      GITOPS: "{{.GITOPS}}"
+      GITOPS_ENGINE: "{{.GITOPS_ENGINE}}"
     cmds:
       - ./scripts/test-template.sh
 
@@ -90,15 +76,24 @@ tasks:
     desc: "Generate an app and run its real stack: build, migrate, start, smoke test, stop (narrow with FRAMEWORK, DB, CONTAINER...)"
     env:
       FRAMEWORK: "{{.FRAMEWORK}}"
+      GO_VERSION: "{{.GO_VERSION}}"
+      MODULE: "{{.MODULE}}"
+      GIT_REPO: "{{.GIT_REPO}}"
       DB: "{{.DB}}"
+      DB_NAME: "{{.DB_NAME}}"
       DB_MIGRATION: "{{.DB_MIGRATION}}"
       AUTH: "{{.AUTH}}"
       AUTH_ENGINE: "{{.AUTH_ENGINE}}"
       AUTHORIZATION: "{{.AUTHORIZATION}}"
       AUTHORIZATION_ENGINE: "{{.AUTHORIZATION_ENGINE}}"
       CONTAINER: "{{.CONTAINER}}"
+      OWNER: "{{.OWNER}}"
       OBSERVABILITY: "{{.OBSERVABILITY}}"
       OBSERVABILITY_ENGINE: "{{.OBSERVABILITY_ENGINE}}"
+      INFRA: "{{.INFRA}}"
+      INFRA_ENGINE: "{{.INFRA_ENGINE}}"
+      GITOPS: "{{.GITOPS}}"
+      GITOPS_ENGINE: "{{.GITOPS_ENGINE}}"
     cmds:
       - ./scripts/test-stack.sh
 

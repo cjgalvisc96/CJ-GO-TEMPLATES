@@ -1,0 +1,190 @@
+{%- set tool = 'Terragrunt (with Terraform)' if infra_engine == 'terragrunt' else 'OpenTofu' -%}
+{%- set outside = databases | selectattr('engine', 'equalto', 'clickhouse') | list -%}
+# Deployment
+
+Every push to `main` runs the checks and builds **one** image, tagged with its commit.
+{%- if infra or gitops %} That same image goes
+to `dev` by itself, and to `prod` when somebody approves it. Nothing is rebuilt in between.
+{%- else %} Where it runs from there is up to you: this project was generated without `INFRA` or `GITOPS`.
+{%- endif %}
+
+```mermaid
+flowchart LR
+  push[Push to main] --> checks[Checks] --> image[Build and push the image]
+{%- if infra or gitops %}
+  image --> dev[Deploy to dev] --> approval{Approval} --> prod[Deploy to prod]
+{%- endif %}
+```
+
+The image goes to {{ 'Amazon ECR' if infra else ('the GitHub Container Registry' if git_repo == 'github' else "the project's container registry") }}. The pipeline is
+{%- if git_repo == 'github' %} `.github/workflows/cd.yml`{{ ', which calls `deploy.yml` once per environment' if infra or gitops else '' }}.
+{%- else %} the `publish`{{ ', `dev` and `prod` stages' if infra or gitops else ' stage' }} of `.gitlab-ci.yml`.
+{%- endif %}
+{%- if infra or gitops %}
+
+The tools are pinned in `mise.toml`: install [mise](https://mise.jdx.dev) and run `mise install`.
+{%- endif %}
+{%- if infra %}
+
+## On this machine
+
+```bash
+task infra:up      # the whole stack on floci, a local AWS: no account, no cost
+task infra:down    # delete it
+```
+
+[floci](https://github.com/floci-io/floci) starts real containers for what the code describes{{ ', a Kubernetes cluster included' if gitops else ': the network, the databases, the load balancer and the API' }}.
+{%- if gitops %} `task gitops:up` then deploys the API to that cluster.{% endif %}
+{%- if databases | selectattr('engine', 'in', ['clickhouse', 'oracle', 'sqlserver']) | list %} It does not run
+{{ databases | selectattr('engine', 'in', ['clickhouse', 'oracle', 'sqlserver']) | map(attribute='title') | join(' or ') }}: the containers of the local stack stand in.
+{%- endif %}
+
+## AWS
+
+{{ tool }} describes everything in `infra/`:
+
+| Folder | What it holds |
+|--------|---------------|
+| `infra/account/` | Once per AWS account: the image registry and the role of the pipeline |
+| `infra/stack/` | One environment: network, databases, secrets, {{ 'Kubernetes cluster (EKS Auto Mode)' if gitops else 'load balancer, and the API on ECS Fargate' }} |
+| `infra/environments/` | What differs between `local`, `dev` and `prod`: sizes, copies, protection |
+
+| Task | What it does |
+|------|--------------|
+| `task infra:check` | Formatting, validity and insecure settings; needs no account |
+| `task infra:cost ENV=prod` | Estimated cost per month against the budget in `infra/cost.toml`; needs no account |
+| `task infra:plan ENV=dev` | What would change |
+| `task infra:apply ENV=dev{{ '' if gitops else ' IMAGE=…' }}` | Change it |
+| `task infra:destroy ENV=dev` | Delete the environment |
+
+The estimate needs Python 3.11 or newer, and uses public prices written in `infra/cost.toml`, with their date. It leaves out what depends on
+traffic and taxes: treat it as an order of magnitude, and set an AWS Budget for the real bill.
+
+### First time
+
+1. In `infra/environments/account/terraform.tfvars`, replace `CHANGE-ME` with your {{ 'GitHub owner' if git_repo == 'github' else 'GitLab group' }}.
+{%- if git_repo == 'github' %}
+   Repositories created since mid-2026 identify themselves with numbers too, `repo:owner@123/name@456:…`:
+   [GitHub's documentation](https://docs.github.com/en/actions/reference/security/oidc) tells how to
+   see yours.
+{%- endif %}
+2. With your own administrator credentials: `task infra:apply ENV=account`. It prints the
+   `repository` and the `deploy_role`. If the account already trusts {{ 'GitHub' if git_repo == 'github' else 'GitLab' }}, import that provider first: AWS allows one.
+{%- if git_repo == 'github' %}
+3. In the repository's settings, create the environments `dev` and `prod`. **Allow only the branch
+   `main` to deploy to both**, and give `prod` required reviewers. Without the first, anybody who can
+   push a branch can deploy it.
+4. Create the variable `AWS_DEPLOY_ROLE` with the role. The next push to `main` deploys to `dev`.
+5. When `dev` works, create the variable `DEPLOY_PROD` with the value `true`.
+{%- else %}
+3. In Settings > CI/CD, create the variable `AWS_DEPLOY_ROLE` with the role. The next push to `main`
+   deploys to `dev`; `prod` waits for somebody to press its button.
+4. Protect the branch `main`, and the environment `prod` if your plan has it: they decide who can deploy.
+{%- endif %}
+{%- if outside %}
+
+AWS has no managed ClickHouse. Set its address in `infra/environments/<env>/terraform.tfvars` and its
+password in the pipeline's secret `EXTERNAL_PASSWORDS`, as JSON:
+`{{ '{' }}{% for d in outside %}{{ ', ' if not loop.first else '' }}"{{ d.env }}": "…"{% endfor %}{{ '}' }}` (`TF_VAR_external_passwords` on your machine).
+{%- endif %}
+
+The state is in the bucket `{{ app_name }}-tfstate-<account>`, versioned and locked, created by the first run.
+Commit the `.terraform.lock.hcl` files, so that everybody uses the same providers.
+
+### Things to know
+
+- **HTTPS**: without a certificate the load balancer speaks plain HTTP. Before real users arrive, create
+  one in AWS Certificate Manager and set {{ 'it in `gitops/overlays/prod/ingress.yaml`' if gitops else '`certificate_arn` in `terraform.tfvars`' }}.
+- **Passwords** are generated, stored in Secrets Manager and never written to the state. To replace them
+  all, raise `secrets_version` and apply{{ '; this also signs everybody out' if auth else '' }}.{{ ' The pods get them within the hour, at their next restart.' if gitops else '' }}
+- **The deploy role** is powerful: it can change everything in the account except IAM, where it manages only
+  the roles named `{{ app_name }}-dev-*` and `{{ app_name }}-prod-*`, and it decides what those may do. Give each
+  application, or at least production, an AWS account of its own.
+- **Telemetry** is off in AWS until you {{ 'set `OBSERVABILITY_ENABLE` and `OTEL_EXPORTER_OTLP_ENDPOINT` in `gitops/`' if gitops else 'point `settings` in `terraform.tfvars` at an OpenTelemetry collector' }}. The API's logs go to {{ 'the cluster' if gitops else 'CloudWatch' }}.
+{%- if 'sqlserver' in [db] + extra_dbs %}
+- **SQL Server** Standard, which `prod` uses for its standby, includes a licence that costs far more than
+  the machine. `task infra:cost ENV=prod` shows it.
+{%- endif %}
+{%- if databases | length > 1 %}
+- **Only the main database is migrated.** The others are created empty.
+{%- endif %}
+{%- endif %}
+{%- if gitops %}
+
+## Kubernetes
+
+[Argo CD](https://argo-cd.readthedocs.io/) keeps each cluster equal to what `main` says in `gitops/`.
+Deploying is a commit: the pipeline writes the new image in `gitops/overlays/<env>/`, and Argo CD applies it.
+{%- if migrations != 'none' %}
+The migrations run first; if they fail, the old version keeps serving.
+{%- endif %}
+
+| Folder | What it holds |
+|--------|---------------|
+| `gitops/base/` | The API{{ ', its migrations' if migrations != 'none' else '' }} and its autoscaler |
+| `gitops/overlays/` | What differs between `local`, `dev` and `prod` |
+| `gitops/argocd/` | Argo CD itself, and what it follows |
+
+| Task | What it does |
+|------|--------------|
+| `task gitops:up` / `gitops:down` | Deploy to a cluster on this machine / delete it |
+| `task gitops:check` | Render every environment: valid Kubernetes, no insecure settings |
+| `task gitops:bootstrap ENV=dev` | Install Argo CD in the cluster of an environment, once |
+| `task gitops:release ENV=dev IMAGE=…` | What the pipeline runs: record the new image |
+
+### First time in a cluster
+
+{% if infra -%}
+1. Add your own IAM role to `cluster_admins` in `infra/environments/<env>/terraform.tfvars` and apply: whoever
+   creates the cluster, here the pipeline, is otherwise the only one who can use it.
+{%- else -%}
+1. In `gitops/overlays/<env>/`, set the database address and the host name. The cluster needs an ingress
+   controller and metrics-server.
+{%- endif %}
+2. Replace `CHANGE-ME` in `gitops/argocd/apps/`.
+{%- if not infra %}
+3. Create the passwords. They are not in the repository:
+
+   ```bash
+   kubectl create namespace {{ app_name }}
+   kubectl -n {{ app_name }} create secret generic {{ app_name }}{% for d in databases %} \
+     --from-literal={{ d.env }}_PASSWORD=…{% endfor %}{% if auth %} \
+     --from-literal=JWT_SECRET="$(openssl rand -hex 32)"{% endif %}
+   ```
+
+   If the image registry is private, the namespace also needs a
+   [pull secret](https://kubernetes.io/docs/tasks/configure-pod-container/pull-image-private-registry/).
+4. `task gitops:bootstrap ENV=dev`, with `kubectl` pointing at that cluster.
+{%- else %}
+3. `task gitops:bootstrap ENV=dev`.
+{%- endif %}
+
+For a private repository, [give Argo CD read access](https://argo-cd.readthedocs.io/en/stable/user-guide/private-repositories/) to it.
+The pipeline pushes to `main`:
+{%- if git_repo == 'github' %} if a ruleset protects it, let GitHub Actions bypass the pull request.
+{%- else %} in Settings > CI/CD > Job token permissions, allow Git push requests to the repository.
+{%- endif %}
+{%- endif %}
+{%- if migrations == 'atlas' and (infra or gitops) %}
+
+The production image includes Atlas, for the migrations. `task check:image` does not scan that one program: its
+releases carry known vulnerabilities in Go libraries, in code that applying migrations to your own database does
+not use. Renovate keeps it at the latest version.
+{%- endif %}
+{%- if infra or gitops %}
+
+## Going back
+
+{% if git_repo == 'github' -%}
+Run the workflow **Deploy** by hand with the commit of the older version.
+{%- else -%}
+Run the deploy job of the older pipeline again.
+{%- endif %}
+{%- if gitops %} Reverting the `deploy(…)` commit does the same.{% endif %}
+{%- if migrations != 'none' %}
+
+This does not undo migrations: the older version then runs against a schema that is newer than itself.
+{%- if migrations == 'atlas' %} Atlas may refuse to, and then the deployment stops and the current version stays.{% endif %} So
+write migrations that work with both the old and the new version: add first, and remove in a later one.
+{%- endif %}
+{%- endif %}

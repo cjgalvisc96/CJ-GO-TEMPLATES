@@ -4,10 +4,10 @@ Creates a new Go service that works from the first commit: an API with a databas
 documentation and dashboards.
 
 - **API**: Gin, Echo, Chi or Fiber, organised as a modular monolith (DDD)
-- **Database**: PostgreSQL (pgx and sqlc) or MongoDB, with migrations
+- **Database**: PostgreSQL (pgx and sqlc), Aurora, MongoDB, ClickHouse, Oracle or SQL Server, one or several, with migrations
 - **Quality**: linting, tests, architecture rules and security checks, in GitHub or GitLab CI
 - **Observability**: traces, metrics and logs, to a local Grafana or to Datadog
-- **Optional**: login (JWT) and permissions (roles)
+- **Optional**: login (JWT) and permissions (roles); AWS infrastructure; Kubernetes with Argo CD
 
 ## Create a project
 
@@ -38,6 +38,8 @@ The tests start their own database container.
 task create-app APP=my-app FRAMEWORK=echo DB=mongo
 task create-app APP=my-app MODULE=github.com/acme/my-app GIT_REPO=github AUTH=true AUTHORIZATION=true
 task create-app APP=my-app DEST=~/code/my-app      # in a folder of your choice
+task create-app APP=my-app DB=postgres,clickhouse    # several databases
+task create-app APP=my-app INFRA=true GITOPS=true    # AWS and Kubernetes
 ```
 
 ### With Claude Code
@@ -67,11 +69,14 @@ Only `APP` is required.
 |---|---|---|---|
 | `APP` | required | e.g. `my-app` | The name: lowercase, with dashes |
 | `FRAMEWORK` | `gin` | `gin`, `echo`, `chi`, `fiber` | The web framework |
-| `DB` | `postgres` | `postgres`, `mongo` | The database |
-| `DB_MIGRATION` | `goose` | `goose`, `atlas` | SQL migrations written by hand, or generated from `schema.sql`. Not used by MongoDB |
+| `DB` | `postgres` | `postgres`, `aurora`, `mongo`, `clickhouse`, `oracle`, `sqlserver` | The database. Several with commas: the first is the main one, the only one that is migrated |
+| `DB_MIGRATION` | `goose` | `goose`, `atlas` | SQL migrations written by hand, or generated from `schema.sql` (PostgreSQL and Aurora only). MongoDB uses neither |
 | `AUTH` | `false` | `false`, `true` | Users, registration and login |
 | `AUTHORIZATION` | `false` | `false`, `true` | What each role may do. Needs `AUTH=true` |
-| `GIT_REPO` | `gitlab` | `gitlab`, `github` | Which CI pipeline to create |
+| `INFRA` | `false` | `false`, `true` | AWS infrastructure for `dev` and `prod`, which also runs on your machine |
+| `INFRA_ENGINE` | `terragrunt` | `terragrunt`, `opentofu` | The tool that manages it. Terragrunt runs Terraform |
+| `GITOPS` | `false` | `false`, `true` | Kubernetes manifests, deployed by Argo CD |
+| `GIT_REPO` | `gitlab` | `gitlab`, `github` | Which CI/CD pipeline to create |
 | `OBSERVABILITY` | `complete` | `complete`, `simple` | Traces, metrics and logs; or only HTTP traces and metrics |
 | `OBSERVABILITY_ENGINE` | `grafana` | `grafana`, `datadog` | Where they go. Datadog is simulated locally until you set an API key |
 
@@ -90,9 +95,24 @@ Only `APP` is required.
 | `DEST` | `OUTPUT/APP` | a folder | Create the project exactly there, e.g. in an empty repository you just cloned |
 | `SETUP` | `true` | `true`, `false` | `false` only writes the files: no modules, no `.env`, no first commit |
 | `TEMPLATE` | the published template | `local` | What to create the project from. `local` is this clone, with your changes |
-| `AUTH_ENGINE`, `AUTHORIZATION_ENGINE` | `jwt`, `rbac` | the same | One choice each for now |
+| `AUTH_ENGINE`, `AUTHORIZATION_ENGINE`, `GITOPS_ENGINE` | `jwt`, `rbac`, `argo` | the same | One choice each for now |
 
 </details>
+
+## Deployment
+
+Every push to `main` of your project runs the checks, builds one image and publishes it. With `INFRA` or `GITOPS`
+it also deploys that image to `dev`, and to `prod` after somebody approves it.
+
+You can try it all on your machine, without an AWS account:
+
+```bash
+task infra:up               # INFRA=true: the AWS stack, on a local AWS (floci)
+task gitops:up              # GITOPS=true: the API on a local Kubernetes
+task infra:cost ENV=prod    # what it would cost per month, roughly
+```
+
+The first real deployment needs some manual steps: each project explains them in `docs/deployment.md`.
 
 ## Update a project
 
@@ -115,6 +135,7 @@ latest release; until then, they get the latest commit of `main`.
 |---------|--------|
 | HTTP | Gin, Echo v5, Chi or Fiber v3; an OpenAPI document that the tests validate responses against |
 | PostgreSQL | pgx v5 pool, sqlc for type-safe queries, transactions through a Unit of Work |
+| ClickHouse, Oracle, SQL Server | `database/sql` with each vendor's driver |
 | Migrations | goose or Atlas |
 | Logging and telemetry | `log/slog` (JSON) and OpenTelemetry |
 | Login | Argon2id password hashes, HS256 JWTs |
@@ -134,6 +155,10 @@ From projects running locally.
 
 ![A member's delete is refused](docs/screenshots/authorization-member-403.png)
 
+**Kubernetes** (`GITOPS=true`): Argo CD keeps the cluster equal to the repository
+
+![The application in Argo CD](docs/screenshots/dev/argocd-tree.png)
+
 **The dashboard**, the default
 
 ![Service overview dashboard](docs/screenshots/dashboard-service-overview.png)
@@ -148,6 +173,12 @@ From projects running locally.
 **The project's documentation** (`task docs:serve`)
 
 ![Documentation site](docs/screenshots/docs-site.png)
+
+**How a project is deployed** (`INFRA=true GITOPS=true`)
+
+![Deployment documentation](docs/screenshots/dev/docs-deployment.png)
+
+![Applications in Argo CD](docs/screenshots/dev/argocd-applications.png)
 
 **Request latency**
 
@@ -183,6 +214,7 @@ The files of a project are in `template/`, and the options in `copier.yml`. Chec
 task test                          # create one project per framework and run its checks
 task test DB=mongo AUTH=true       # with other options
 task test:stack                    # run a project for real
+task test DB=postgres,oracle INFRA=true GITOPS=true
 task test:update                   # update an existing project
 ```
 

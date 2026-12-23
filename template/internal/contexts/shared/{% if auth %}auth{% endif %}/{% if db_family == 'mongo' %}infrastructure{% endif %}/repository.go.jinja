@@ -1,0 +1,98 @@
+package infrastructure
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"{{ module_path }}/internal/contexts/shared/auth/domain"
+{%- if authorization %}
+	authorization "{{ module_path }}/internal/contexts/shared/authorization/domain"
+{%- endif %}
+	"{{ module_path }}/internal/contexts/shared/infrastructure"
+)
+
+type userDocument struct {
+	ID           string    `bson:"_id"`
+	Email        string    `bson:"email"`
+	PasswordHash string    `bson:"password_hash"`
+{%- if authorization %}
+	Role         string    `bson:"role"`
+{%- endif %}
+	CreatedAt    time.Time `bson:"created_at"`
+}
+
+// UserRepository implements domain.UserRepository.
+type UserRepository struct {
+	collection *mongo.Collection
+}
+
+// NewUserRepository returns a repository on that database.
+func NewUserRepository(database *infrastructure.{{ databases[0].type }}) *UserRepository {
+	return &UserRepository{collection: database.Collection("users")}
+}
+
+// Add implements domain.UserRepository.
+func (r *UserRepository) Add(ctx context.Context, user *domain.User) error {
+	// Does nothing when the index exists.
+	_, err := r.collection.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.M{"email": 1}, Options: options.Index().SetUnique(true),
+	})
+	if err != nil {
+		return fmt.Errorf("index users by email: %w", err)
+	}
+	_, err = r.collection.InsertOne(ctx, userDocument{
+		ID: string(user.ID), Email: user.Email, PasswordHash: user.PasswordHash,{{ ' Role: string(user.Role),' if authorization else '' }}
+		CreatedAt: time.Now().UTC(),
+	})
+	if mongo.IsDuplicateKeyError(err) {
+		return domain.ErrEmailTaken
+	}
+	if err != nil {
+		return fmt.Errorf("add user: %w", err)
+	}
+	return nil
+}
+
+// Get implements domain.UserRepository.
+func (r *UserRepository) Get(ctx context.Context, id domain.UserID) (*domain.User, error) {
+	return r.find(ctx, "_id", string(id))
+}
+
+// GetByEmail implements domain.UserRepository.
+func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
+	return r.find(ctx, "email", email)
+}
+{%- if authorization %}
+
+// SetRole implements domain.UserRepository.
+func (r *UserRepository) SetRole(ctx context.Context, user *domain.User) error {
+	_, err := r.collection.UpdateByID(ctx, string(user.ID), bson.M{"$set": bson.M{"role": string(user.Role){{ '}})' }}
+	if err != nil {
+		return fmt.Errorf("set the role of a user: %w", err)
+	}
+	return nil
+}
+{%- endif %}
+
+func (r *UserRepository) find(ctx context.Context, field, value string) (*domain.User, error) {
+	var document userDocument
+	err := r.collection.FindOne(ctx, bson.M{field: value}).Decode(&document)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, domain.NewUserNotFoundError(value)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get user: %w", err)
+	}
+	return &domain.User{
+		ID: domain.UserID(document.ID), Email: document.Email, PasswordHash: document.PasswordHash,
+{%- if authorization %}
+		Role: authorization.Role(document.Role),
+{%- endif %}
+	}, nil
+}

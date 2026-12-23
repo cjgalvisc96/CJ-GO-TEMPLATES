@@ -1,0 +1,14 @@
+{%- if gitops -%}
+output "cluster" {
+  value = aws_eks_cluster.main.name
+}
+{%- else -%}
+output "url" {
+  description = "Where the API answers. With a certificate, point its name at this host"
+  value       = "${var.certificate_arn == null ? "http" : "https"}://${aws_lb.main.dns_name}"
+}
+{%- endif %}
+
+output "databases" {
+  value = { for prefix, database in local.databases : prefix => "${database.host}:${database.port}" }
+}

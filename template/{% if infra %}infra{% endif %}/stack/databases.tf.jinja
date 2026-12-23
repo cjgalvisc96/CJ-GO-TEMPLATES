@@ -1,0 +1,220 @@
+{%- set managed = databases | rejectattr('engine', 'equalto', 'clickhouse') | list -%}
+{%- macro rds(d) %}
+  storage_type           = "gp3"
+  storage_encrypted      = true
+  db_subnet_group_name   = aws_db_subnet_group.main.name
+  vpc_security_group_ids = [aws_security_group.databases.id]
+
+  password_wo         = local.passwords["{{ d.env }}_PASSWORD"]
+  password_wo_version = var.secrets_version
+
+  backup_retention_period   = var.backup_days
+  copy_tags_to_snapshot     = true
+  deletion_protection       = var.protect_data
+  skip_final_snapshot       = !var.protect_data
+  final_snapshot_identifier = "${local.name}-{{ d.service }}-final"
+{%- endmacro -%}
+{% if managed -%}
+resource "aws_db_subnet_group" "main" {
+  name       = local.name
+  subnet_ids = aws_subnet.private[*].id
+}
+
+# Only the API reaches the databases.
+resource "aws_security_group" "databases" {
+  name        = "${local.name}-databases"
+  description = "Databases of ${local.name}"
+  vpc_id      = aws_vpc.main.id
+}
+{% for port in managed | map(attribute='port') | unique %}
+{%- set secure = 2484 if port == 1521 else port %}
+resource "aws_vpc_security_group_ingress_rule" "databases_{{ secure }}" {
+  security_group_id            = aws_security_group.databases.id
+  description                  = "From the API"
+  referenced_security_group_id = {{ 'aws_eks_cluster.main.vpc_config[0].cluster_security_group_id' if gitops else 'aws_security_group.api.id' }}
+  from_port                    = {{ secure }}
+  to_port                      = {{ secure }}
+  ip_protocol                  = "tcp"
+}
+{% endfor %}
+{%- endif %}
+{%- for d in managed %}
+{%- set there = 'contains(keys(var.external_databases), "' ~ d.env ~ '") ? 0 : 1' %}
+{%- if d.engine == 'postgres' %}
+resource "aws_db_instance" "{{ d.var }}" {
+  count = {{ there }}
+
+  identifier            = "${local.name}-{{ d.service }}"
+  engine                = "postgres"
+  engine_version        = "18"
+  instance_class        = var.{{ d.var }}_instance_class
+  allocated_storage     = 20
+  max_allocated_storage = 200
+  multi_az              = var.multi_az
+  db_name               = "{{ db_name }}"
+  username              = "{{ d.user }}"
+{{ rds(d) }}
+}
+{% elif d.engine == 'oracle' %}
+# Oracle accepts encrypted connections only with this option, on a port of its own.
+resource "aws_db_option_group" "{{ d.var }}" {
+  name                     = "${local.name}-{{ d.service }}"
+  option_group_description = "TLS for ${local.name}"
+  engine_name              = "oracle-se2"
+  major_engine_version     = "19"
+
+  option {
+    option_name                    = "SSL"
+    port                           = 2484
+    vpc_security_group_memberships = [aws_security_group.databases.id]
+
+    option_settings {
+      name  = "SQLNET.SSL_VERSION"
+      value = "1.2"
+    }
+  }
+}
+
+resource "aws_db_instance" "{{ d.var }}" {
+  count = {{ there }}
+
+  identifier            = "${local.name}-{{ d.service }}"
+  engine                = "oracle-se2"
+  engine_version        = "19"
+  license_model         = "license-included"
+  instance_class        = var.{{ d.var }}_instance_class
+  allocated_storage     = 20
+  max_allocated_storage = 200
+  multi_az              = var.multi_az
+  option_group_name     = aws_db_option_group.{{ d.var }}.name
+  db_name               = "ORCL" # at most 8 characters
+  username              = "{{ d.user }}"
+{{ rds(d) }}
+}
+{% elif d.engine == 'sqlserver' %}
+# It starts with no database of ours: the migrations create it.
+resource "aws_db_instance" "{{ d.var }}" {
+  count = {{ there }}
+
+  identifier            = "${local.name}-{{ d.service }}"
+  engine                = var.sqlserver_edition
+  engine_version        = "16.00"
+  license_model         = "license-included"
+  instance_class        = var.{{ d.var }}_instance_class
+  allocated_storage     = 20
+  max_allocated_storage = 200
+  multi_az              = var.multi_az && var.sqlserver_edition == "sqlserver-se" # the only edition with a standby
+  username              = "app"
+{{ rds(d) }}
+}
+{% elif d.engine == 'aurora' %}
+# trivy:ignore:AWS-0079 Encrypted with the key AWS manages; use your own to share snapshots between accounts.
+resource "aws_rds_cluster" "{{ d.var }}" {
+  count = {{ there }}
+
+  cluster_identifier     = "${local.name}-{{ d.service }}"
+  engine                 = "aurora-postgresql"
+  engine_version         = "17.7"
+  database_name          = "{{ db_name }}"
+  storage_encrypted      = true
+  db_subnet_group_name   = aws_db_subnet_group.main.name
+  vpc_security_group_ids = [aws_security_group.databases.id]
+
+  master_username            = "{{ d.user }}"
+  master_password_wo         = local.passwords["{{ d.env }}_PASSWORD"]
+  master_password_wo_version = var.secrets_version
+
+  backup_retention_period   = var.backup_days
+  copy_tags_to_snapshot     = true
+  deletion_protection       = var.protect_data
+  skip_final_snapshot       = !var.protect_data
+  final_snapshot_identifier = "${local.name}-{{ d.service }}-final"
+
+  serverlessv2_scaling_configuration {
+    min_capacity = var.{{ d.var }}_capacity.min
+    max_capacity = var.{{ d.var }}_capacity.max
+  }
+}
+
+resource "aws_rds_cluster_instance" "{{ d.var }}" {
+  count = contains(keys(var.external_databases), "{{ d.env }}") ? 0 : var.multi_az ? 2 : 1
+
+  identifier         = "${local.name}-{{ d.service }}-${count.index}"
+  cluster_identifier = aws_rds_cluster.{{ d.var }}[0].id
+  engine             = "aurora-postgresql"
+  instance_class     = "db.serverless"
+}
+{% elif d.engine == 'mongo' %}
+# Amazon DocumentDB speaks the MongoDB protocol.
+resource "aws_docdb_cluster" "{{ d.var }}" {
+  count = {{ there }}
+
+  cluster_identifier     = "${local.name}-{{ d.service }}"
+  engine_version         = "5.0.0"
+  storage_encrypted      = true
+  db_subnet_group_name   = aws_db_subnet_group.main.name
+  vpc_security_group_ids = [aws_security_group.databases.id]
+
+  master_username            = "{{ d.user }}"
+  master_password_wo         = local.passwords["{{ d.env }}_PASSWORD"]
+  master_password_wo_version = var.secrets_version
+
+  backup_retention_period         = var.backup_days
+  deletion_protection             = var.protect_data
+  skip_final_snapshot             = !var.protect_data
+  final_snapshot_identifier       = "${local.name}-{{ d.service }}-final"
+  enabled_cloudwatch_logs_exports = ["audit"]
+}
+
+resource "aws_docdb_cluster_instance" "{{ d.var }}" {
+  count = contains(keys(var.external_databases), "{{ d.env }}") ? 0 : var.multi_az ? 2 : 1
+
+  identifier         = "${local.name}-{{ d.service }}-${count.index}"
+  cluster_identifier = aws_docdb_cluster.{{ d.var }}[0].id
+  instance_class     = var.{{ d.var }}_instance_class
+}
+{% endif %}
+{%- endfor %}
+locals {
+  # Where each database is. One of them, or the one that runs elsewhere.
+  databases = {
+{%- for d in databases %}
+{%- if d.engine == 'clickhouse' %}
+    {{ d.env }} = var.external_databases["{{ d.env }}"]
+{%- else %}
+    {{ d.env }} = try(var.external_databases["{{ d.env }}"], {
+{%- if d.engine in ['postgres', 'sqlserver'] %}
+      host = aws_db_instance.{{ d.var }}[0].address
+      port = aws_db_instance.{{ d.var }}[0].port
+      user = aws_db_instance.{{ d.var }}[0].username
+{%- elif d.engine == 'oracle' %}
+      host = aws_db_instance.{{ d.var }}[0].address
+      port = 2484
+      user = aws_db_instance.{{ d.var }}[0].username
+{%- elif d.engine == 'aurora' %}
+      host = aws_rds_cluster.{{ d.var }}[0].endpoint
+      port = aws_rds_cluster.{{ d.var }}[0].port
+      user = aws_rds_cluster.{{ d.var }}[0].master_username
+{%- elif d.engine == 'mongo' %}
+      host = aws_docdb_cluster.{{ d.var }}[0].endpoint
+      port = aws_docdb_cluster.{{ d.var }}[0].port
+      user = aws_docdb_cluster.{{ d.var }}[0].master_username
+{%- endif %}
+
+      name = "{{ 'ORCL' if d.engine == 'oracle' else db_name }}"
+      tls  = var.environment != "local" # floci has no certificates
+    })
+{%- endif %}
+{%- endfor %}
+  }
+
+  database_settings = merge([
+    for prefix, database in local.databases : {
+      "${prefix}_HOST" = database.host
+      "${prefix}_PORT" = tostring(database.port)
+      "${prefix}_USER" = database.user
+      "${prefix}_NAME" = database.name
+      "${prefix}_TLS"  = tostring(database.tls)
+    }
+  ]...)
+}

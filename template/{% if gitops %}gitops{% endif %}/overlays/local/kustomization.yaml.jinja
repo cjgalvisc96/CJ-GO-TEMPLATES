@@ -1,0 +1,18 @@
+# This machine: `task gitops:up`, which also creates the Secret.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: {{ app_name }}
+
+resources:
+- ../../base
+
+images:
+- name: {{ app_name }}
+  newName: {{ 'local' if not infra else '000000000000.dkr.ecr.us-east-1.amazonaws.com' }}/{{ app_name }}
+  newTag: prod
+
+configMapGenerator:
+- behavior: merge
+  literals:
+  - OWNER=local
+  name: {{ app_name }}

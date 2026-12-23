@@ -60,6 +60,41 @@
         "\\n\\t(?<depName>[\\w.-]+\\.[a-z]+/\\S+) (?<currentValue>v\\S+)"
       ],
       "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "description": "Deployment tools in mise.toml",
+      "managerFilePatterns": [
+        "/^template/.*mise\\.toml.*\\.jinja$/"
+      ],
+      "matchStrings": [
+        "(?<depName>terraform|terragrunt|opentofu|awscli|kubectl|kustomize|kubeconform|kind) = \"(?<currentValue>[\\d.]+)\""
+      ],
+      "datasourceTemplate": "github-tags",
+      "packageNameTemplate": "{{#if (equals depName 'terraform')}}hashicorp/terraform{{else if (equals depName 'terragrunt')}}gruntwork-io/terragrunt{{else if (equals depName 'opentofu')}}opentofu/opentofu{{else if (equals depName 'awscli')}}aws/aws-cli{{else if (equals depName 'kubectl')}}kubernetes/kubernetes{{else if (equals depName 'kustomize')}}kubernetes-sigs/kustomize{{else if (equals depName 'kubeconform')}}yannh/kubeconform{{else}}kubernetes-sigs/kind{{/if}}",
+      "extractVersionTemplate": "^(?:kustomize/)?v?(?<version>\\d.*)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Argo CD",
+      "managerFilePatterns": [
+        "/^template/.+/argocd/kustomization\\.yaml\\.jinja$/"
+      ],
+      "matchStrings": [
+        "github\\.com/(?<depName>argoproj/argo-cd)//\\S+\\?ref=(?<currentValue>v[\\d.]+)"
+      ],
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Helm charts that Argo CD installs",
+      "managerFilePatterns": [
+        "/^template/.+/argocd/apps/.+\\.jinja$/"
+      ],
+      "matchStrings": [
+        "repoURL: (?<registryUrl>\\S+)\\s+chart: (?<depName>\\S+)\\s+targetRevision: (?<currentValue>[\\d.]+)"
+      ],
+      "datasourceTemplate": "helm"
     }
   ]
 }

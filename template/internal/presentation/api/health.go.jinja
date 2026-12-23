@@ -20,10 +20,15 @@ type HealthResponse struct {
 func checkHealth(ctx context.Context, app *container.Container) (int, HealthResponse) {
 	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
-	if err := app.Database.Ping(ctx); err != nil {
-		slog.ErrorContext(ctx, "health.degraded", "check", "database", "error", err)
-		return http.StatusServiceUnavailable,
-			HealthResponse{Status: "degraded", Checks: map[string]string{"database": "unavailable"{{ '}}' }}
+	status, health := http.StatusOK, HealthResponse{Status: "ok", Checks: map[string]string{}}
+	for name, err := range app.Ping(ctx) {
+		health.Checks[name] = "ok"
+		if err != nil {
+			// The endpoint is public: the cause (hosts, users) goes to the logs only.
+			slog.ErrorContext(ctx, "health.degraded", "check", name, "error", err)
+			health.Checks[name] = "unavailable"
+			status, health.Status = http.StatusServiceUnavailable, "degraded"
+		}
 	}
-	return http.StatusOK, HealthResponse{Status: "ok", Checks: map[string]string{"database": "ok"{{ '}}' }}
+	return status, health
 }

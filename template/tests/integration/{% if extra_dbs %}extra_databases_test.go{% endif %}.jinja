@@ -1,0 +1,31 @@
+package integration_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+{%- for d in databases if not d.main %}
+
+func Test{{ d.config }}HasItsOwnUnitOfWork(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	err := app.{{ d.field }}.Do(t.Context(), func(ctx context.Context) error {
+{%- if d.family == 'mongo' %}
+		count, err := app.{{ d.field }}.Collection("things").CountDocuments(ctx, map[string]any{})
+		assert.Zero(t, count)
+		return err
+{%- else %}
+		return app.{{ d.field }}.Do(ctx, func(ctx context.Context) error { // joins the one in progress
+			var one int
+			err := app.{{ d.field }}.Querier(ctx).{{ 'QueryRow' if d.family == 'pgx' else 'QueryRowContext' }}(ctx, "SELECT 1{{ ' FROM dual' if d.engine == 'oracle' else '' }}").Scan(&one)
+			assert.Equal(t, 1, one)
+			return err
+		})
+{%- endif %}
+	})
+	require.NoError(t, err)
+}
+{%- endfor %}

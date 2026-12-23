@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 permissions:
   contents: read
@@ -46,6 +46,13 @@ jobs:
           - {framework: chi, observability: complete, engine: grafana, migration: atlas, db: postgres, owner: prod, options: "AUTH=true AUTHORIZATION=true"}
           - {framework: fiber, observability: complete, engine: grafana, migration: goose, db: mongo, owner: local, options: "AUTH=true AUTHORIZATION=true"}
           - {framework: gin, observability: simple, engine: grafana, migration: goose, db: mongo, owner: local, options: "AUTH=true"}
+          - {framework: echo, observability: simple, engine: grafana, migration: atlas, db: aurora, owner: local, options: "AUTH=true"}
+          - {framework: gin, observability: complete, engine: datadog, migration: goose, db: clickhouse, owner: local, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: chi, observability: complete, engine: grafana, migration: goose, db: oracle, owner: local, options: "AUTH=true"}
+          - {framework: fiber, observability: complete, engine: grafana, migration: goose, db: sqlserver, owner: local, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: gin, observability: simple, engine: grafana, migration: goose, db: sqlserver, owner: local}
+          - {framework: gin, observability: complete, engine: grafana, migration: goose, db: "postgres,clickhouse,oracle", owner: local, options: "INFRA=true GITOPS=true GIT_REPO=github AUTH=true AUTHORIZATION=true"}
+          - {framework: chi, observability: simple, engine: grafana, migration: goose, db: "mongo,aurora,sqlserver", owner: local}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,6 +91,9 @@ jobs:
           - {framework: chi, db: postgres, migration: goose, engine: datadog, container: docker, options: "AUTH=true AUTHORIZATION=true"}
           - {framework: fiber, db: mongo, migration: goose, engine: datadog, container: docker, options: "AUTH=true AUTHORIZATION=true"}
           - {framework: gin, db: mongo, migration: goose, engine: grafana, container: podman}
+          - {framework: gin, db: "clickhouse,postgres", migration: goose, engine: datadog, container: docker, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: echo, db: oracle, migration: goose, engine: datadog, container: docker, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: chi, db: sqlserver, migration: goose, engine: datadog, container: docker, options: "AUTH=true AUTHORIZATION=true"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,6 +105,35 @@ jobs:
           task test:stack FRAMEWORK=${{ matrix.framework }} DB=${{ matrix.db }}
           DB_MIGRATION=${{ matrix.migration }} OBSERVABILITY_ENGINE=${{ matrix.engine }}
           CONTAINER=${{ matrix.container }} ${{ matrix.options }}
+
+  deployment:
+    name: Deployment (${{ matrix.options }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: # `up` deploys to a local AWS (floci) or Kubernetes, and `check` needs neither
+          - {options: "INFRA=true GIT_REPO=github AUTH=true AUTHORIZATION=true", check: "infra:check infra:cost", up: "infra:up"}
+          - {options: "INFRA=true INFRA_ENGINE=opentofu DB=aurora DB_MIGRATION=atlas", check: "infra:check infra:cost", up: "infra:up"}
+          - {options: "GITOPS=true GIT_REPO=github", check: "gitops:check", up: "gitops:up"}
+          - {options: "INFRA=true GITOPS=true GIT_REPO=github AUTH=true AUTHORIZATION=true", check: "infra:check infra:cost gitops:check", up: "gitops:up"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: task create-app APP=demo OUTPUT="$RUNNER_TEMP" TEMPLATE=local ${{ matrix.options }}
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          working_directory: ${{ runner.temp }}/demo
+      - run: |
+          if [ -d .github ]; then
+            docker run --rm -v "$PWD:/src:ro" -w /src docker.io/rhysd/actionlint:1.7.12
+          fi
+          task ${{ matrix.check }} ENV=prod
+        working-directory: ${{ runner.temp }}/demo
+      - run: task ${{ matrix.up }}
+        working-directory: ${{ runner.temp }}/demo
 
   update:
     name: Update a generated project

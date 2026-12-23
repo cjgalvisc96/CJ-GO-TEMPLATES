@@ -1,0 +1,94 @@
+{%- set cloud = infra -%}
+name: CD
+
+# Every push to main: check it, build one image, and take that same image from dev to prod.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd # one release at a time, and never cut one short
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Checks
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    name: Image
+    needs: checks
+{%- if cloud %}
+    if: vars.AWS_DEPLOY_ROLE != '' # nothing to deploy to until infra/account is applied: docs/deployment.md
+{%- endif %}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+{%- if cloud %}
+      id-token: write # to become the deploy role, without stored keys
+{%- else %}
+      packages: write
+{%- endif %}
+    outputs:
+      tag: {% raw %}${{ github.sha }}{% endraw %}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+{%- if cloud %}
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: {% raw %}${{ vars.AWS_DEPLOY_ROLE }}{% endraw %}
+          aws-region: {% raw %}${{ vars.AWS_REGION || 'us-east-1' }}{% endraw %}
+      - id: registry
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+{%- else %}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: {% raw %}${{ github.actor }}{% endraw %}
+          password: {% raw %}${{ github.token }}{% endraw %}
+{%- endif %}
+      # A tag is written once: running this again for the same commit reuses its image.
+      - run: |
+          image="${REPOSITORY,,}:$GITHUB_SHA"
+          docker manifest inspect "$image" > /dev/null 2>&1 && exit
+          docker build --file {{ container_file }} --target prod --tag "$image" .
+          docker push "$image"
+        env:
+{%- if cloud %}
+          REPOSITORY: {% raw %}${{ steps.registry.outputs.registry }}{% endraw %}/{{ app_name }}
+{%- else %}
+          REPOSITORY: {% raw %}ghcr.io/${{ github.repository }}{% endraw %}
+{%- endif %}
+{%- if infra or gitops %}
+
+  dev:
+    name: Deploy to dev
+    needs: image
+    uses: ./.github/workflows/deploy.yml
+    permissions: &deploy
+      contents: {{ 'write' if gitops else 'read' }}
+{%- if cloud %}
+      id-token: write
+{%- endif %}
+    with:
+      environment: dev
+      tag: {% raw %}${{ needs.image.outputs.tag }}{% endraw %}
+
+  # Off until you turn it on: first give the environment "prod" required reviewers, in the settings of
+  # the repository, and then create the variable DEPLOY_PROD=true.
+  prod:
+    name: Deploy to prod
+    needs: [image, dev]
+    if: vars.DEPLOY_PROD == 'true'
+    uses: ./.github/workflows/deploy.yml
+    permissions: *deploy
+    with:
+      environment: prod
+      tag: {% raw %}${{ needs.image.outputs.tag }}{% endraw %}
+{%- endif %}

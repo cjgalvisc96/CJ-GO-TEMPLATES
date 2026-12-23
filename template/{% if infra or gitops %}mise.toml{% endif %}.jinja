@@ -1,0 +1,19 @@
+# The deployment tools, at the versions this project was tested with: `mise install` (https://mise.jdx.dev).
+[tools]
+{%- if infra %}
+{%- if infra_engine == 'terragrunt' %}
+terraform = "1.15.9"
+terragrunt = "1.0.8"
+{%- else %}
+opentofu = "1.13.11"
+{%- endif %}
+awscli = "2.44.5"
+{%- endif %}
+{%- if gitops %}
+kubectl = "1.36.8"
+kustomize = "5.8.1"
+kubeconform = "0.7.0"
+{%- if not infra %}
+kind = "0.32.0"
+{%- endif %}
+{%- endif %}

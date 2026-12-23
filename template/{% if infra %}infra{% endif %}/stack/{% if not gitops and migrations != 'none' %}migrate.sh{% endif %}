@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Run the migrations as a one-off ECS task and wait for the result. Called by api.tf.
+set -euo pipefail
+
+task=$(aws ecs run-task --cluster "$CLUSTER" --task-definition "$TASK_DEFINITION" \
+  --launch-type FARGATE --query 'tasks[0].taskArn' --output text \
+  --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SECURITY_GROUP]}")
+echo "Running the migrations in $task"
+aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$task"
+
+read -r code reason < <(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$task" \
+  --query 'tasks[0].[containers[0].exitCode, stoppedReason]' --output text)
+if [ "$code" != 0 ]; then
+  echo "The migrations failed (exit code $code: $reason). The previous version keeps running." >&2
+  aws logs get-log-events --log-group-name "$LOG_GROUP" --log-stream-name "api/migrate/${task##*/}" \
+    --query 'events[].message' --output text >&2 || true
+  exit 1
+fi

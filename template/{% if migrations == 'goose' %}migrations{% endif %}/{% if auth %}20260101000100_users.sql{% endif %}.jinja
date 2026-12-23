@@ -1,5 +1,10 @@
+{%- set oracle, clickhouse, sqlserver = db == 'oracle', db == 'clickhouse', db == 'sqlserver' -%}
+{%- set instant = {'oracle': 'TIMESTAMP(6) WITH TIME ZONE', 'clickhouse': "DateTime64(6, 'UTC')", 'sqlserver': 'datetimeoffset(6)'}.get(db) -%}
+{%- set now = {'oracle': 'SYSTIMESTAMP', 'clickhouse': 'now64(6)', 'sqlserver': 'SYSDATETIMEOFFSET()'}.get(db) -%}
+{%- set string = {'oracle': 'VARCHAR2(%d CHAR)', 'clickhouse': 'String', 'sqlserver': 'nvarchar(%d)'}.get(db) -%}
 -- Users, for authentication.
 
+{% if db_family == 'pgx' -%}
 -- +goose Up
 CREATE TABLE users (
     id            varchar(64)  PRIMARY KEY,
@@ -17,3 +22,26 @@ CREATE INDEX ix_users_deleted_at ON users (deleted_at);
 
 -- +goose Down
 DROP TABLE users;
+{%- else -%}
+-- +goose Up
+CREATE TABLE users (
+    id {{ string if clickhouse else string % 64 }}{{ '' if clickhouse else ' PRIMARY KEY' }},
+    email {{ string if clickhouse else string % 254 ~ ' NOT NULL' }},
+    password_hash {{ string if clickhouse else string % 255 ~ ' NOT NULL' }},
+{%- if authorization %}
+    role {{ string if clickhouse else string % 32 ~ ' NOT NULL' }},
+{%- endif %}
+    created_at {{ instant }} DEFAULT {{ now }}{{ '' if clickhouse else ' NOT NULL' }},
+    updated_at {{ instant }} DEFAULT {{ now }}{{ '' if clickhouse else ' NOT NULL' }},
+    deleted_at {{ 'Nullable(' ~ instant ~ ')' if clickhouse else instant }}
+){{ ' ENGINE = MergeTree ORDER BY id' if clickhouse else '' }};
+{%- if not clickhouse %}
+CREATE UNIQUE INDEX ix_users_email ON users (email);
+{%- endif %}
+{%- if sqlserver %}
+CREATE INDEX ix_users_deleted_at ON users (deleted_at);
+{%- endif %}
+
+-- +goose Down
+DROP TABLE users;
+{%- endif %}
