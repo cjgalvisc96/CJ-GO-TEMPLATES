@@ -22,15 +22,15 @@ jobs:
       matrix:
         framework: [gin, echo, chi, fiber]
         observability: [simple, complete]
-        engine: [datadog]
+        engine: [grafana]
         migration: [goose]
         db: [postgres]
         include:
-          - {framework: gin, observability: complete, engine: grafana, migration: goose, db: postgres}
-          - {framework: echo, observability: simple, engine: grafana, migration: goose, db: postgres}
-          - {framework: gin, observability: complete, engine: datadog, migration: atlas, db: postgres}
-          - {framework: gin, observability: complete, engine: datadog, migration: goose, db: mongo}
-          - {framework: gin, observability: complete, engine: datadog, migration: goose, db: dynamo}
+          - {framework: gin, observability: complete, engine: datadog, migration: goose, db: postgres}
+          - {framework: echo, observability: simple, engine: datadog, migration: goose, db: postgres}
+          - {framework: gin, observability: complete, engine: grafana, migration: atlas, db: postgres}
+          - {framework: gin, observability: complete, engine: grafana, migration: goose, db: mongo}
+          - {framework: gin, observability: complete, engine: grafana, migration: goose, db: dynamo}
     steps:
       - uses: actions/checkout@v4
 

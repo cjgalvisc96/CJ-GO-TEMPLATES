@@ -7,7 +7,7 @@
 # Optional: GO_VERSION=<1.x[.y]>  MODULE=<module path>  GIT_REPO=github|gitlab  DB=<database>
 #           DB_MIGRATION=goose|atlas
 #           CONTAINER=docker|podman  OWNER=local|dev|prod  OBSERVABILITY=simple|complete
-#           OBSERVABILITY_ENGINE=datadog|grafana
+#           OBSERVABILITY_ENGINE=grafana|datadog
 #           OUTPUT=<parent dir> | DEST=<project dir>
 #           DESCRIPTION=<text>  SETUP=false  TEMPLATE=<copier source>
 set -euo pipefail
@@ -41,7 +41,7 @@ Usage: task create-app APP=<name> [FRAMEWORK=<framework>] [MODULE=<path>] [GO_VE
                        [GIT_REPO=github|gitlab] [DB=postgres|mongo|dynamo] [DB_NAME=<name>]
                        [DB_MIGRATION=goose|atlas]
                        [CONTAINER=docker|podman] [OWNER=local|dev|prod]
-                       [OBSERVABILITY=simple|complete] [OBSERVABILITY_ENGINE=datadog|grafana]
+                       [OBSERVABILITY=simple|complete] [OBSERVABILITY_ENGINE=grafana|datadog]
                        [OUTPUT=<dir> | DEST=<dir>]
                        [DESCRIPTION=<text>] [SETUP=false] [TEMPLATE=local]
 
@@ -57,7 +57,7 @@ Usage: task create-app APP=<name> [FRAMEWORK=<framework>] [MODULE=<path>] [GO_VE
   OWNER           local | dev | prod: the environment (default: local)
   OBSERVABILITY   simple | complete: HTTP traces and metrics, or also database spans,
                   logs, /metrics and more dashboards (default: complete)
-  OBSERVABILITY_ENGINE  datadog | grafana: where telemetry goes (default: datadog)
+  OBSERVABILITY_ENGINE  grafana | datadog: where telemetry goes (default: grafana)
   OUTPUT          Parent directory; the project goes in OUTPUT/APP (default: next to this repo)
   DEST            Exact project directory instead, e.g. a freshly cloned empty repository
   DESCRIPTION     One-line project description
@@ -103,7 +103,7 @@ case "$observability" in
 esac
 case "$observability_engine" in
   ""|datadog|grafana) ;;
-  *) die "unknown OBSERVABILITY_ENGINE '$observability_engine' (choose one of: datadog, grafana)" ;;
+  *) die "unknown OBSERVABILITY_ENGINE '$observability_engine' (choose one of: grafana, datadog)" ;;
 esac
 case "$container" in
   ""|docker|podman) ;;

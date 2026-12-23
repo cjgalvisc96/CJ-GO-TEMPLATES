@@ -172,7 +172,14 @@ fails when a signal is missing. The recorded requests can be read from
 `http://localhost:8090/fakeintake/payloads?endpoint=/api/v2/series` (or `/api/v0.2/traces`{{ ', `/api/v2/logs`' if observability == 'complete' else '' }}).
 This proves the project sends what Datadog expects. It does not show Datadog's screens, and it
 accepts any key, so a wrong key or site only shows up against the real Datadog.
+{%- if observability == 'complete' %}
 
+The screenshots below come from an example project named `orders-dd`.
+
+![Checking the simulated Datadog](img/datadog-simulate-check.png)
+
+![What the simulated Datadog recorded](img/datadog-simulate-payloads.png)
+{%- endif %}
 
 The application code is not tied to Datadog: it only speaks OTLP. This project was generated
 with `OBSERVABILITY_ENGINE=datadog`; `grafana` generates a local Tempo, Prometheus{{ ', Loki' if observability == 'complete' }}
@@ -214,7 +221,7 @@ logs export errors. {{ '`/health` and `/metrics` are' if observability == 'compl
 Metrics are exported once a minute, so a new dashboard takes a minute or two to fill.
 
 Open Grafana on http://localhost:3000 (no login needed to browse; `GRAFANA_USER` /
-`GRAFANA_PASSWORD`, `admin` / `admin` by default, to edit):
+`GRAFANA_PASSWORD`, `admin` / `admin` by default, to edit and to use Explore):
 
 | Dashboard | Shows |
 |---|---|
@@ -226,8 +233,20 @@ Open Grafana on http://localhost:3000 (no login needed to browse; `GRAFANA_USER`
 | Database connection pool | Used and idle connections against the pool limit |
 {%- endif %}
 
+The screenshots below come from an example project named `orders-api`, on Gin and PostgreSQL.
+
+![Service overview dashboard](img/dashboard-service-overview.png)
+
+![Request latency dashboard](img/dashboard-request-latency.png)
+
+![Database operations dashboard](img/dashboard-database.png)
+
 In **Explore**, a trace in Tempo links to its logs in Loki, and a log line links back to its
 trace.
+
+![Trace of a request](img/trace.png)
+
+![Logs in Loki](img/logs.png)
 
 Telemetry is kept in volumes across restarts; `task observability:down` removes the
 stack and its data.

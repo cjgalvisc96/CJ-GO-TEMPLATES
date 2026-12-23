@@ -1,0 +1,52 @@
+package logging_test
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+
+	"{{ module_path }}/internal/core/logging"
+)
+
+type orderID string
+
+// recorder keeps the attributes as the next handler receives them.
+type recorder struct{ attrs map[string]any }
+
+func (recorder) Enabled(context.Context, slog.Level) bool { return true }
+
+func (r recorder) Handle(_ context.Context, record slog.Record) error {
+	record.Attrs(func(attr slog.Attr) bool {
+		r.attrs[attr.Key] = attr.Value.Any()
+		return true
+	})
+	return nil
+}
+
+func (r recorder) WithAttrs(attrs []slog.Attr) slog.Handler {
+	for _, attr := range attrs {
+		r.attrs[attr.Key] = attr.Value.Any()
+	}
+	return r
+}
+
+func (r recorder) WithGroup(string) slog.Handler { return r }
+
+func TestTextAttrs(t *testing.T) {
+	id, failure := uuid.New(), errors.New("boom")
+	got := recorder{attrs: map[string]any{}}
+
+	slog.New(logging.TextAttrs(got)).WithGroup("any").With("with", orderID("order-1")).InfoContext(
+		t.Context(), "message",
+		"uuid", id, "id", orderID("order-2"), "count", 3, "error", failure, "nil", (*uuid.UUID)(nil),
+	)
+
+	assert.Equal(t, map[string]any{
+		"with": "order-1", "uuid": id.String(), "id": "order-2",
+		"count": int64(3), "error": failure, "nil": (*uuid.UUID)(nil),
+	}, got.attrs)
+}

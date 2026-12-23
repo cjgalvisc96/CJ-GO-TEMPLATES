@@ -7,7 +7,7 @@
 #   task test DB=mongo             on another database
 #   task test GO_VERSION=1.26      on another Go version
 #   task test OBSERVABILITY=simple     with the simple observability setup
-#   task test OBSERVABILITY_ENGINE=grafana   with the Grafana stack instead of Datadog
+#   task test OBSERVABILITY_ENGINE=datadog   with Datadog instead of the Grafana stack
 #   task test DB_MIGRATION=atlas       with Atlas migrations instead of goose
 set -euo pipefail
 

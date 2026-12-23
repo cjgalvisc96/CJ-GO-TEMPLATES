@@ -5,7 +5,7 @@ description: >-
   CJ-GO-TEMPLATES Copier template, into a new directory or a freshly created repository. Use when
   the user asks to create, generate, scaffold or bootstrap a new app/service/project from the
   template, e.g. `/create-app APP=my-app` or `/create-app APP=my-app FRAMEWORK=echo`.
-argument-hint: APP=<name> [FRAMEWORK=gin|echo|chi|fiber] [MODULE=<module path>] [GO_VERSION=1.27.5] [GIT_REPO=github|gitlab] [DB=postgres|mongo|dynamo] [DB_NAME=<name>] [DB_MIGRATION=goose|atlas] [CONTAINER=docker|podman] [OWNER=local|dev|prod] [OBSERVABILITY=simple|complete] [OBSERVABILITY_ENGINE=datadog|grafana] [DEST=<dir>] [DESCRIPTION="<text>"] [SETUP=false]
+argument-hint: APP=<name> [FRAMEWORK=gin|echo|chi|fiber] [MODULE=<module path>] [GO_VERSION=1.27.5] [GIT_REPO=github|gitlab] [DB=postgres|mongo|dynamo] [DB_NAME=<name>] [DB_MIGRATION=goose|atlas] [CONTAINER=docker|podman] [OWNER=local|dev|prod] [OBSERVABILITY=simple|complete] [OBSERVABILITY_ENGINE=grafana|datadog] [DEST=<dir>] [DESCRIPTION="<text>"] [SETUP=false]
 ---
 
 # Skill: Create an App
@@ -32,7 +32,7 @@ Arguments: `$ARGUMENTS`
 | `CONTAINER` | `docker` or `podman`: engine used by the local stack. Default: `docker`. |
 | `OWNER` | Environment: `local`, `dev` or `prod`. Default: `local`. |
 | `OBSERVABILITY` | `simple` (HTTP traces and metrics, one dashboard) or `complete` (adds database spans, logs, a `/metrics` endpoint and more dashboards). Default: `complete`. |
-| `OBSERVABILITY_ENGINE` | Where telemetry goes: `datadog` (collector forwards to Datadog, needs `DD_API_KEY` in `.env`) or `grafana` (local Tempo, Prometheus, Loki and Grafana). Default: `datadog`. |
+| `OBSERVABILITY_ENGINE` | Where telemetry goes: `grafana` (local Tempo, Prometheus, Loki and Grafana) or `datadog` (collector forwards to Datadog, needs `DD_API_KEY` in `.env`). Default: `grafana`. |
 | `DEST` | Project directory. Default: see step 2. |
 | `DESCRIPTION` | One-line project description. |
 | `SETUP=false` | Only render the files (skip `go mod tidy`, `.env`, `git init` and the first commit). |

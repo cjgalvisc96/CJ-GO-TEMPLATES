@@ -139,12 +139,12 @@ observability:
 observability_engine:
   type: str
   help: >-
-    Where telemetry goes — datadog: the collector forwards to Datadog (needs an API key);
-    grafana: a local Tempo, Prometheus, Loki and Grafana stack
+    Where telemetry goes — grafana: a local Tempo, Prometheus, Loki and Grafana stack;
+    datadog: the collector forwards to Datadog (needs an API key)
   choices:
-    Datadog: datadog
     Grafana: grafana
-  default: datadog
+    Datadog: datadog
+  default: grafana
 
 git_repo:
   type: str

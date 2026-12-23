@@ -29,7 +29,7 @@ tasks:
       OWNER           local | dev | prod: the environment (default: local)
       OBSERVABILITY   simple | complete: HTTP traces and metrics, or also database spans,
                       logs, /metrics and more dashboards (default: complete)
-      OBSERVABILITY_ENGINE  datadog | grafana: where telemetry goes (default: datadog)
+      OBSERVABILITY_ENGINE  grafana | datadog: where telemetry goes (default: grafana)
       OUTPUT          parent directory; the project goes in OUTPUT/APP (default: next to this repo)
       DEST            exact project directory instead, e.g. a freshly cloned empty repository
       DESCRIPTION     one-line project description

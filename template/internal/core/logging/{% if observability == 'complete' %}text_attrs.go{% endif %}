@@ -1,0 +1,56 @@
+package logging
+
+import (
+	"context"
+	"encoding"
+	"log/slog"
+	"reflect"
+)
+
+// TextAttrs passes ids and other values with a text form on as text, which the JSON handler
+// does by itself. The OpenTelemetry one would export a UUID as a list of bytes, and a DummyID
+// as "unhandled: (domain.DummyID) …".
+func TextAttrs(next slog.Handler) slog.Handler {
+	return textHandler{next}
+}
+
+type textHandler struct{ slog.Handler }
+
+func (h textHandler) Handle(ctx context.Context, record slog.Record) error {
+	converted := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
+	record.Attrs(func(attr slog.Attr) bool {
+		converted.AddAttrs(toText(attr))
+		return true
+	})
+	return h.Handler.Handle(ctx, converted)
+}
+
+func (h textHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	converted := make([]slog.Attr, 0, len(attrs))
+	for _, attr := range attrs {
+		converted = append(converted, toText(attr))
+	}
+	return textHandler{h.Handler.WithAttrs(converted)}
+}
+
+func (h textHandler) WithGroup(name string) slog.Handler {
+	return textHandler{h.Handler.WithGroup(name)}
+}
+
+func toText(attr slog.Attr) slog.Attr {
+	if attr.Value.Kind() != slog.KindAny {
+		return attr
+	}
+	value := reflect.ValueOf(attr.Value.Any())
+	if value.Kind() == reflect.String {
+		return slog.String(attr.Key, value.String())
+	}
+	if value.Kind() != reflect.Pointer { // a nil pointer has no text
+		if marshaler, ok := attr.Value.Any().(encoding.TextMarshaler); ok {
+			if text, err := marshaler.MarshalText(); err == nil {
+				return slog.String(attr.Key, string(text))
+			}
+		}
+	}
+	return attr
+}

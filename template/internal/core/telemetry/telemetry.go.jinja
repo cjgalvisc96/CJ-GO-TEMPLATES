@@ -30,6 +30,9 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace"
 
 	"{{ module_path }}/internal/core/config"
+{%- if observability == 'complete' %}
+	"{{ module_path }}/internal/core/logging"
+{%- endif %}
 )
 
 // Configure installs the global providers; call the returned function to flush them on exit.
@@ -79,7 +82,7 @@ func Configure(ctx context.Context, cfg config.Config) (shutdown func(context.Co
 	))
 	slog.SetDefault(slog.New(slog.NewMultiHandler(
 		slog.Default().Handler(),
-		otelslog.NewHandler(cfg.AppName, otelslog.WithLoggerProvider(loggers)),
+		logging.TextAttrs(otelslog.NewHandler(cfg.AppName, otelslog.WithLoggerProvider(loggers))),
 	)))
 {%- endif %}
 
