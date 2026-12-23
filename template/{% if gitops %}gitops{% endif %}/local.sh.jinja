@@ -18,9 +18,11 @@ read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY < <(aws iam create-access-key --
 aws eks wait cluster-active --name "$app-local"
 aws eks update-kubeconfig --name "$app-local" >/dev/null
 
-# The image goes through floci's registry, as it does through ECR.
+# The image goes through floci's registry, as it does through ECR. Pushed to the container behind it:
+# without TLS, Docker trusts "localhost" but not always the names below it that floci gives to ECR.
 aws ecr create-repository --repository-name "$app" >/dev/null 2>&1 || true
-registry="000000000000.dkr.ecr.us-east-1.localhost:${HOST_FLOCI_PORT:-4566}"
+registry_port=$({{ container }} port "floci-aws-$app-registry" 5000/tcp | head -1 | sed 's/.*://')
+registry="localhost:$registry_port/000000000000/us-east-1"
 {{ container }} tag "local/$app:prod" "$registry/$app:prod"
 {{ container }} push --quiet "$registry/$app:prod"
 
