@@ -1,0 +1,41 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+{%- if observability == 'complete' %}
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+{%- endif %}
+
+	"{{ module_path }}/internal/core/container"
+)
+
+// NewRouter builds the Gin engine with every route.
+func NewRouter(app *container.Container) *gin.Engine {
+	gin.SetMode(gin.ReleaseMode)
+	router := gin.New()
+	router.HandleMethodNotAllowed = true
+	useMiddleware(router, app.Config)
+
+	router.NoRoute(func(c *gin.Context) { _ = c.Error(newStatusError(http.StatusNotFound)) })
+	router.NoMethod(func(c *gin.Context) { _ = c.Error(newStatusError(http.StatusMethodNotAllowed)) })
+
+	router.GET("/", func(c *gin.Context) {
+		c.JSON(http.StatusOK, map[string]string{"service": app.Config.AppName, "docs": docsPath})
+	})
+	router.GET(healthPath, func(c *gin.Context) { c.JSON(checkHealth(c.Request.Context(), app)) })
+	router.GET(docsPath, func(c *gin.Context) {
+		c.Data(http.StatusOK, "text/html; charset=utf-8", docsPage)
+	})
+	router.GET(openAPIPath, func(c *gin.Context) {
+		c.Data(http.StatusOK, "application/yaml", openAPISpec)
+	})
+{%- if observability == 'complete' %}
+	router.GET(metricsPath, gin.WrapH(promhttp.Handler()))
+{%- endif %}
+
+	v1 := router.Group(apiPrefix)
+	registerDummyRoutes(v1.Group("/dummies"), app.Dummy)
+	return router
+}

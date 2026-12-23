@@ -1,0 +1,24 @@
+// Package api is the HTTP delivery layer: the only place that knows the web framework.
+package api
+
+const (
+	healthPath  = "/health"
+{%- if observability == 'complete' %}
+	metricsPath = "/metrics"
+{%- endif %}
+	docsPath    = "/docs"
+	openAPIPath = "/openapi.yaml"
+	apiPrefix   = "/api/v1"
+)
+
+// What browsers of the allowed origins (CORS_ALLOW_ORIGINS) may send.
+var (
+	corsMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+	corsHeaders = []string{"Accept", "Authorization", "Content-Type"}
+)
+
+// isProbe tells the requests of the platform (health checks{{ ', scrapes' if observability == 'complete' }}) from traffic: they would
+// flood the traces and hide the real figures.
+func isProbe(path string) bool {
+	return path == healthPath{{ ' || path == metricsPath' if observability == 'complete' }}
+}

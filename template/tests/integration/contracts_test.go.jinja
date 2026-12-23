@@ -1,0 +1,50 @@
+package integration_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"{{ module_path }}/internal/contexts/dummy/application"
+	"{{ module_path }}/internal/contexts/shared/contracts"
+)
+
+// describeDummy stands in for a use case of another bounded context: it depends on the
+// contract only, never on the dummy context, and core/container passes the service in.
+type describeDummy struct {
+	dummies contracts.DummyService
+}
+
+func (d describeDummy) execute(ctx context.Context, id string) (string, error) {
+	dummy, found, err := d.dummies.GetDummy(ctx, id)
+	if err != nil || !found {
+		return "unknown dummy", err
+	}
+	return "about " + dummy.Name, nil
+}
+
+func TestAConsumerReachesTheDummyContextThroughItsContract(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	created, err := app.Dummy.CreateDummy.Execute(t.Context(), application.CreateDummyInput{Name: "Widget"})
+	require.NoError(t, err)
+
+	description, err := describeDummy{app.Dummy.Service}.execute(t.Context(), created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "about Widget", description)
+}
+
+type fakeDummyService struct{}
+
+func (fakeDummyService) GetDummy(_ context.Context, id string) (contracts.DummySummary, bool, error) {
+	return contracts.DummySummary{ID: id, Name: "Fake"}, true, nil
+}
+
+func TestAConsumerAcceptsAnyImplementationOfTheContract(t *testing.T) {
+	t.Parallel()
+	description, err := describeDummy{fakeDummyService{}}.execute(t.Context(), "dummy-1")
+	require.NoError(t, err)
+	assert.Equal(t, "about Fake", description)
+}

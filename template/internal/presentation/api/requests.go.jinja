@@ -1,0 +1,105 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"reflect"
+	"strconv"
+	"strings"
+
+	"github.com/go-playground/validator/v10"
+
+	"{{ module_path }}/internal/contexts/shared/application"
+)
+
+const (
+	maxBodyBytes = 1 << 20
+
+	defaultPageLimit = 50
+	maxPageLimit     = 200
+)
+
+var validate = newValidator()
+
+func newValidator() *validator.Validate {
+	v := validator.New(validator.WithRequiredStructEnabled())
+	// Error messages name the JSON field, not the Go one.
+	v.RegisterTagNameFunc(func(field reflect.StructField) string {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		return name
+	})
+	return v
+}
+
+func newValidationError(detail string) *httpError {
+	return &httpError{status: http.StatusUnprocessableEntity, code: "ValidationError", detail: detail}
+}
+
+// decode reads a JSON body into T and checks its `validate` tags.
+func decode[T any](body io.Reader) (T, error) {
+	var payload T
+	if err := json.NewDecoder(body).Decode(&payload); err != nil {
+		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+			return payload, newStatusError(http.StatusRequestEntityTooLarge)
+		}
+		return payload, &httpError{http.StatusBadRequest, "MalformedJSON", "the body is not the expected JSON"}
+	}
+	if err := validate.Struct(payload); err != nil {
+		return payload, newValidationError(describe(err))
+	}
+	return payload, nil
+}
+
+func describe(err error) string {
+	fieldErrors, ok := errors.AsType[validator.ValidationErrors](err)
+	if !ok {
+		return err.Error()
+	}
+	details := make([]string, 0, len(fieldErrors))
+	for _, field := range fieldErrors {
+		rule := field.Tag()
+		if field.Param() != "" {
+			rule += "=" + field.Param()
+		}
+		details = append(details, field.Field()+" must satisfy "+rule)
+	}
+	return strings.Join(details, "; ")
+}
+
+// parsePage reads the ?limit=&offset= query parameters.
+func parsePage(rawLimit, rawOffset string) (limit, offset int, err error) {
+	limit, err = parseInt(rawLimit, defaultPageLimit)
+	if err != nil || limit < 1 || limit > maxPageLimit {
+		return 0, 0, newValidationError("limit must be between 1 and " + strconv.Itoa(maxPageLimit))
+	}
+	offset, err = parseInt(rawOffset, 0)
+	if err != nil || offset < 0 {
+		return 0, 0, newValidationError("offset must be 0 or more")
+	}
+	return limit, offset, nil
+}
+
+func parseInt(raw string, fallback int) (int, error) {
+	if raw == "" {
+		return fallback, nil
+	}
+	return strconv.Atoi(raw)
+}
+
+// PageResponse is the body of every listing.
+type PageResponse[T any] struct {
+	Items  []T   `json:"items"`
+	Total  int64 `json:"total"`
+	Limit  int   `json:"limit"`
+	Offset int   `json:"offset"`
+}
+
+func newPageResponse[T, R any](page application.Page[T], mapItem func(T) R) PageResponse[R] {
+	items := make([]R, 0, len(page.Items))
+	for _, item := range page.Items {
+		items = append(items, mapItem(item))
+	}
+	return PageResponse[R]{Items: items, Total: page.Total, Limit: page.Limit, Offset: page.Offset}
+}

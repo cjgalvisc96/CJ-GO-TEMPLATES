@@ -1,0 +1,92 @@
+{%- set complete = observability == 'complete' -%}
+// Package infrastructure holds the adapters every bounded context shares: the database
+// and the event bus.
+package infrastructure
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+{%- if complete %}
+	"go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws"
+{%- endif %}
+)
+
+const tableCreationTimeout = time.Minute
+
+// Database is a DynamoDB client, and the Unit of Work on top of it.
+type Database struct {
+	Client *dynamodb.Client
+	prefix string
+}
+
+// NewDatabase creates the client. An empty endpoint is the real AWS endpoint of the region.
+func NewDatabase(ctx context.Context, region, endpoint, tablePrefix string) (*Database, error) {
+	awsConfig, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+	if err != nil {
+		return nil, fmt.Errorf("load the AWS configuration: %w", err)
+	}
+{%- if complete %}
+	// One client span per operation, inside the request's trace.
+	otelaws.AppendMiddlewares(&awsConfig.APIOptions, otelaws.WithAttributeBuilder(otelaws.DynamoDBAttributeBuilder))
+{%- endif %}
+	client := dynamodb.NewFromConfig(awsConfig, func(options *dynamodb.Options) {
+		if endpoint != "" {
+			options.BaseEndpoint = &endpoint
+		}
+	})
+	return &Database{Client: client, prefix: tablePrefix}, nil
+}
+
+// Table returns the full name of a table, prefix included.
+func (d *Database) Table(name string) *string {
+	return aws.String(d.prefix + name)
+}
+
+// EnsureTables creates the missing tables, each keyed by a string `id` and billed on demand.
+func (d *Database) EnsureTables(ctx context.Context, names ...string) error {
+	for _, name := range names {
+		table := d.Table(name)
+		_, err := d.Client.CreateTable(ctx, &dynamodb.CreateTableInput{
+			TableName:   table,
+			BillingMode: types.BillingModePayPerRequest,
+			KeySchema: []types.KeySchemaElement{
+				{AttributeName: aws.String("id"), KeyType: types.KeyTypeHash},
+			},
+			AttributeDefinitions: []types.AttributeDefinition{
+				{AttributeName: aws.String("id"), AttributeType: types.ScalarAttributeTypeS},
+			},
+		})
+		if _, exists := errors.AsType[*types.ResourceInUseException](err); err != nil && !exists {
+			return fmt.Errorf("create table %s: %w", *table, err)
+		}
+		err = dynamodb.NewTableExistsWaiter(d.Client).
+			Wait(ctx, &dynamodb.DescribeTableInput{TableName: table}, tableCreationTimeout)
+		if err != nil {
+			return fmt.Errorf("wait for table %s: %w", *table, err)
+		}
+	}
+	return nil
+}
+
+// Do implements application.UnitOfWork. DynamoDB writes are atomic per item, which is all a
+// single-aggregate use case needs, so it only marks the boundary. To change several items
+// atomically, collect the writes and send them with TransactWriteItems here.
+func (d *Database) Do(ctx context.Context, fn func(ctx context.Context) error) error {
+	return fn(ctx)
+}
+
+// Ping checks that DynamoDB answers.
+func (d *Database) Ping(ctx context.Context) error {
+	_, err := d.Client.ListTables(ctx, &dynamodb.ListTablesInput{Limit: aws.Int32(1)})
+	return err
+}
+
+// Close has nothing to release: the SDK shares the HTTP connections of the process.
+func (d *Database) Close(context.Context) error { return nil }

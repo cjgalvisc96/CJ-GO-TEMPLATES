@@ -1,0 +1,109 @@
+# Architecture
+
+The service is a **modular monolith**: one deployable, split into bounded contexts that do
+not reach into each other. Each context has three layers, and dependencies only point inwards.
+
+```mermaid
+flowchart LR
+    P[presentation<br/>{{ framework_title }}] --> A[application<br/>use cases]
+    I[infrastructure<br/>{{ db_title }}] --> A
+    A --> D[domain<br/>entities, ports]
+    I --> D
+```
+
+## Layout
+
+```
+internal/
+├── core/                  # config, logging, telemetry, and container (the composition root)
+├── contexts/
+│   ├── shared/            # shared kernel: domain primitives, contracts/, database, event bus
+│   └── dummy/             # example bounded context
+│       ├── domain/            # the aggregate, its events, errors and repository port
+│       ├── application/       # dto.go, commands.go, queries.go — one type per use case
+│       ├── infrastructure/    # the {{ db_title }} repository
+│       └── module.go          # binds each port to its adapter
+└── presentation/api/      # {{ framework_title }} router, middleware, handlers, request/response types
+```
+
+Each layer is a **package**, with a file per kind of thing. Everything lives under `internal/`:
+this is an application, so nothing is offered for other modules to import.
+
+## Identifiers
+
+Every aggregate id has the form `<prefix>-<uuid>`, for example `dummy-3f2a9c1e-…`, and its own
+Go type (`DummyID`). An id says what it identifies, and the id of one aggregate is rejected
+where another is expected. A malformed id is answered with `422`.
+
+## The rules
+
+| Layer | May import | Must not import |
+|-------|-----------|-----------------|
+| `domain` | the shared domain | frameworks, the database driver, other layers |
+| `application` | `domain`, the shared `application` and `contracts` | `infrastructure`, any third-party package |
+| `infrastructure` | `domain`, `application`, the database driver | the web framework |
+| `presentation` | `application` (through the container) | `infrastructure` |
+
+`task check:architecture` enforces them (`tests/architecture/boundaries_test.go`). The rules
+apply to every context, so a new one is covered without touching them.
+
+## Dependency injection
+
+Plain constructors, no framework: a context's `NewModule` builds its repositories and use cases,
+and `internal/core/container` builds the modules. A missing dependency is a compile error.
+
+## Transactions
+
+A command runs its changes inside a **Unit of Work** (`uow.Do(ctx, func(ctx) error {…})`): it
+commits when the function returns `nil` and rolls back otherwise.
+{%- if db == 'postgres' %} The transaction travels in the
+context, so every repository called with that `ctx` takes part in it, and a nested `Do` joins it.
+{%- else %} {{ db_title }} writes are atomic
+per {{ 'document' if db == 'mongo' else 'item' }}, so here it only marks the boundary; `database.go` says how to make several writes atomic.
+{%- endif %}
+Domain events are published inside the unit: when a handler fails, {{ 'the change that raised the event is undone' if db == 'postgres' else 'the use case fails' }}.
+
+## Contracts between contexts
+
+Bounded contexts never import each other. What one context offers to the others is declared
+as a **contract** in `contexts/shared/contracts/` — the equivalent of a `.proto` file:
+
+```go
+// contexts/shared/contracts/dummy.go
+type DummySummary struct { // message
+	ID   string
+	Name string
+}
+
+type DummyService interface { // service
+	GetDummy(ctx context.Context, id string) (summary DummySummary, found bool, err error)
+}
+```
+
+The owning context implements it (`dummy/application/service.go`); a consumer depends on the
+contract only and receives the implementation from `internal/core/container`. Messages carry
+ids and plain values, so a context can change its entities and tables without breaking
+anyone, and moving a context to its own service later means replacing one implementation.
+
+`tests/integration/contracts_test.go` shows a consumer wired to the contract and one running on
+a fake implementation.
+
+## How a request flows
+
+1. A handler decodes and validates the body, and turns it into a use-case input.
+2. It calls the use case of the context's module.
+3. The use case works on the domain entity and talks to the **repository port**, inside a Unit
+   of Work when it changes something.
+4. The module supplied the {{ db_title }} repository behind that port.
+5. The handler returns any error as it is; one function (`presentation/api/errors.go`) turns
+   errors into HTTP statuses. Unexpected ones are logged and answered with a bare `500`.
+
+## Adding code
+
+- **A use case** — add its input/output to `application/dto.go` and the type to
+  `application/commands.go` or `queries.go`, wire it in the context's `module.go`, add the
+  handler, its entry in `openapi.yaml`, and its tests.
+- **A bounded context** — copy `contexts/dummy`, rename it, and add its module to
+  `internal/core/container`.
+
+The `.harness/skills/` folder has step-by-step guides for both.

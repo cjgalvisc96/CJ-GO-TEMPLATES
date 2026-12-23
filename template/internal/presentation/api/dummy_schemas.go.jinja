@@ -1,0 +1,32 @@
+package api
+
+import "{{ module_path }}/internal/contexts/dummy/application"
+
+type createDummyRequest struct {
+	Name        string `json:"name" validate:"required,max=200"`
+	Description string `json:"description"`
+}
+
+func (r createDummyRequest) toInput() application.CreateDummyInput {
+	return application.CreateDummyInput{Name: r.Name, Description: r.Description}
+}
+
+type updateDummyRequest struct {
+	Name        *string `json:"name" validate:"omitnil,min=1,max=200"`
+	Description *string `json:"description"`
+}
+
+func (r updateDummyRequest) toInput() application.UpdateDummyInput {
+	return application.UpdateDummyInput{Name: r.Name, Description: r.Description}
+}
+
+// DummyResponse is the public representation of a dummy.
+type DummyResponse struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+func newDummyResponse(output application.DummyOutput) DummyResponse {
+	return DummyResponse{ID: output.ID, Name: output.Name, Description: output.Description}
+}

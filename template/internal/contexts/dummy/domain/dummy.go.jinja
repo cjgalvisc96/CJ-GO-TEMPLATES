@@ -1,0 +1,78 @@
+// Package domain is the heart of the dummy context: its aggregate, errors and ports.
+package domain
+
+import (
+	"context"
+	"strings"
+
+	"{{ module_path }}/internal/contexts/shared/domain"
+)
+
+const idPrefix = "dummy"
+
+// DummyID identifies a Dummy: `dummy-<uuid>`.
+type DummyID string
+
+// ParseDummyID validates an id that comes from outside.
+func ParseDummyID(raw string) (DummyID, error) {
+	id, err := domain.ParseID(idPrefix, raw)
+	return DummyID(id), err
+}
+
+// Dummy is the aggregate root: a named thing with an optional description.
+type Dummy struct {
+	domain.EventRecorder
+
+	ID          DummyID
+	Name        string
+	Description string
+}
+
+// NewDummy creates a dummy and records DummyCreated.
+func NewDummy(name, description string) (*Dummy, error) {
+	name, err := cleanName(name)
+	if err != nil {
+		return nil, err
+	}
+	dummy := &Dummy{ID: DummyID(domain.NewID(idPrefix)), Name: name, Description: description}
+	dummy.Record(DummyCreated{
+		EventMetadata: domain.NewEventMetadata(), DummyID: dummy.ID, DummyName: dummy.Name,
+	})
+	return dummy, nil
+}
+
+// UpdateDetails changes the given fields; nil leaves a field as it is.
+func (d *Dummy) UpdateDetails(name, description *string) error {
+	if name != nil {
+		cleaned, err := cleanName(*name)
+		if err != nil {
+			return err
+		}
+		d.Name = cleaned
+	}
+	if description != nil {
+		d.Description = *description
+	}
+	return nil
+}
+
+func cleanName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", ErrEmptyDummyName
+	}
+	return name, nil
+}
+
+// DummyRepository is the port that persists dummies. Deleted dummies are invisible to it.
+type DummyRepository interface {
+	Add(ctx context.Context, dummy *Dummy) error
+	// Get returns a not-found error when there is no such dummy.
+	Get(ctx context.Context, id DummyID) (*Dummy, error)
+	List(ctx context.Context, limit, offset int) ([]*Dummy, error)
+	Count(ctx context.Context) (int64, error)
+	// Update returns a not-found error when there is no such dummy.
+	Update(ctx context.Context, dummy *Dummy) error
+	// Delete is a soft delete; deleting a missing dummy does nothing.
+	Delete(ctx context.Context, id DummyID) error
+}

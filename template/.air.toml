@@ -1,0 +1,15 @@
+# Hot reload (https://github.com/air-verse/air), used by the dev container and `task run`.
+root = "."
+tmp_dir = "/tmp/air"
+
+[build]
+cmd = "go build -buildvcs=false -o /tmp/air/api ./cmd/api"
+entrypoint = ["/tmp/air/api"]
+include_ext = ["go", "yaml", "html"]
+include_dir = ["cmd", "internal"]
+exclude_regex = ["_test\\.go$"]
+send_interrupt = true
+kill_delay = "5s"
+
+[log]
+time = true

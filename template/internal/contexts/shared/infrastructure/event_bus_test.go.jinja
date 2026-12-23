@@ -1,0 +1,42 @@
+package infrastructure_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"{{ module_path }}/internal/contexts/shared/domain"
+	"{{ module_path }}/internal/contexts/shared/infrastructure"
+)
+
+type happened struct{ domain.EventMetadata }
+
+func (happened) EventName() string { return "Happened" }
+
+func TestEventBusDeliversToSubscribers(t *testing.T) {
+	bus := infrastructure.NewEventBus()
+	var seen []domain.Event
+	bus.Subscribe("Happened", func(_ context.Context, event domain.Event) error {
+		seen = append(seen, event)
+		return nil
+	})
+	bus.Subscribe("SomethingElse", func(context.Context, domain.Event) error {
+		return errors.New("must not be called")
+	})
+
+	first, second := happened{domain.NewEventMetadata()}, happened{domain.NewEventMetadata()}
+	require.NoError(t, bus.Publish(t.Context(), first, second))
+	assert.Equal(t, []domain.Event{first, second}, seen)
+}
+
+func TestEventBusReportsAFailingHandler(t *testing.T) {
+	bus := infrastructure.NewEventBus()
+	failure := errors.New("boom")
+	bus.Subscribe("Happened", func(context.Context, domain.Event) error { return failure })
+
+	err := bus.Publish(t.Context(), happened{domain.NewEventMetadata()})
+	assert.ErrorIs(t, err, failure)
+}

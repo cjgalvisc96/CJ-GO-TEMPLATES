@@ -1,0 +1,42 @@
+// Command db-init creates the missing DynamoDB tables — the counterpart of a schema
+// migration. It runs once before the API starts, never inside the API process.
+package main
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"{{ module_path }}/internal/core/config"
+	"{{ module_path }}/internal/core/container"
+	"{{ module_path }}/internal/core/logging"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("db_init.failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(logging.New(os.Stderr, cfg.LogLevel))
+	app, err := container.New(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if err := app.Database.EnsureTables(ctx, container.Tables...); err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "db_init.done", "tables", container.Tables)
+	return nil
+}

@@ -1,0 +1,68 @@
+{%- set complete = observability == 'complete' -%}
+# Receives OTLP from the app and forwards it to Datadog:
+#   traces  -> APM (the datadog connector also computes the APM request statistics)
+#   metrics -> Metrics
+{%- if complete %}
+#   logs    -> Logs, linked to their trace
+{%- endif %}
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+{%- if complete %}
+  # The API's own /metrics endpoint.
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: {{ app_name }}
+          scrape_interval: 30s
+          static_configs:
+            - targets: ["{{ app_name }}-api:8000"]
+{%- endif %}
+
+processors:
+  # Refuse data instead of running out of memory.
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 25
+  batch:
+    timeout: 10s
+{%- if complete %}
+  # A database call made outside a request (the health check's ping) is not worth a trace.
+  filter/orphan_spans:
+    error_mode: ignore
+    traces:
+      span:
+        - kind == SPAN_KIND_CLIENT and parent_span_id == SpanID(0x0000000000000000)
+{%- endif %}
+
+connectors:
+  datadog/connector: {}
+
+exporters:
+  datadog:
+    # A fixed host name: without one the collector probes the cloud providers for 30 s
+    # before it starts listening, and the API's first exports are lost.
+    hostname: ${env:DD_HOSTNAME}
+    api:
+      key: ${env:DD_API_KEY}
+      site: ${env:DD_SITE}
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, {{ 'filter/orphan_spans, ' if complete else '' }}batch]
+      exporters: [datadog/connector, datadog]
+    metrics:
+      receivers: [otlp, datadog/connector{{ ', prometheus' if complete else '' }}]
+      processors: [memory_limiter, batch]
+      exporters: [datadog]
+{%- if complete %}
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [datadog]
+{%- endif %}

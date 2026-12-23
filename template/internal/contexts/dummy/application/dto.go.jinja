@@ -1,0 +1,27 @@
+// Package application holds the use cases of the dummy context, one type per use case.
+package application
+
+import "{{ module_path }}/internal/contexts/dummy/domain"
+
+// CreateDummyInput is the input of CreateDummy.
+type CreateDummyInput struct {
+	Name        string
+	Description string
+}
+
+// UpdateDummyInput is the input of UpdateDummy; nil leaves a field as it is.
+type UpdateDummyInput struct {
+	Name        *string
+	Description *string
+}
+
+// DummyOutput is what the use cases return: plain data, never the entity.
+type DummyOutput struct {
+	ID          string
+	Name        string
+	Description string
+}
+
+func newDummyOutput(dummy *domain.Dummy) DummyOutput {
+	return DummyOutput{ID: string(dummy.ID), Name: dummy.Name, Description: dummy.Description}
+}

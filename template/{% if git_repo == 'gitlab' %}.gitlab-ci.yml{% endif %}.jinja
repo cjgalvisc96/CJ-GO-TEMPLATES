@@ -1,0 +1,91 @@
+# Every gate is its own job: they run in parallel in a single stage and report
+# independently, so one failure never hides another. Each job runs the same
+# Taskfile target you run locally. The tests job gets a {{ db_title }} service, so no
+# Docker-in-Docker is needed.
+
+stages:
+  - check
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+variables:
+  GOMODCACHE: $CI_PROJECT_DIR/.go/mod
+  GOCACHE: $CI_PROJECT_DIR/.go/build
+
+default:
+  image: golang:{{ go_version }}
+  interruptible: true
+  cache:
+    key:
+      files:
+        - go.sum
+      prefix: $CI_JOB_NAME
+    paths:
+      - .go
+  before_script:
+    - go install github.com/go-task/task/v3/cmd/task@v3.55.0
+
+lint:
+  stage: check
+  script:
+    - task check:linter
+
+build:
+  stage: check
+  script:
+    - task check:build
+
+deadcode:
+  stage: check
+  script:
+    - task check:deadcode
+
+architecture:
+  stage: check
+  script:
+    - task check:architecture
+{%- if db == 'postgres' %}
+
+sqlc:
+  stage: check
+  script:
+    - task check:sqlc
+{%- endif %}
+
+vulnerabilities:
+  stage: check
+  # A vulnerability published today must not block an unrelated change.
+  allow_failure: true
+  script:
+    - task check:vulnerabilities
+
+tests:
+  stage: check
+  services:
+{%- if db == 'postgres' %}
+    - name: postgres:18-alpine
+      alias: db
+      command: ["postgres", "-c", "max_connections=300"]
+  variables:
+    POSTGRES_USER: test
+    POSTGRES_PASSWORD: test
+    TEST_DATABASE_URL: postgres://db:5432
+{%- elif db == 'mongo' %}
+    - name: mongo:8
+      alias: db
+  variables:
+    MONGO_INITDB_ROOT_USERNAME: test
+    MONGO_INITDB_ROOT_PASSWORD: test
+    TEST_DATABASE_URL: mongodb://db:27017
+{%- else %}
+    - name: amazon/dynamodb-local:latest
+      alias: db
+  variables:
+    TEST_DATABASE_URL: http://db:8000
+{%- endif %}
+  script:
+    - task test:coverage
+  coverage: '/Total coverage: (\d+\.\d+)%/'

@@ -1,0 +1,41 @@
+package infrastructure
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+
+	"{{ module_path }}/internal/contexts/shared/domain"
+)
+
+// EventHandler reacts to a domain event.
+type EventHandler func(ctx context.Context, event domain.Event) error
+
+// EventBus delivers domain events in memory, synchronously and inside the publisher's
+// transaction: a failing handler undoes the change that raised the event.
+type EventBus struct {
+	handlers map[string][]EventHandler
+}
+
+// NewEventBus returns a bus with no subscribers.
+func NewEventBus() *EventBus {
+	return &EventBus{handlers: map[string][]EventHandler{}}
+}
+
+// Subscribe registers a handler. Do it while wiring the application, before serving requests.
+func (b *EventBus) Subscribe(eventName string, handler EventHandler) {
+	b.handlers[eventName] = append(b.handlers[eventName], handler)
+}
+
+// Publish implements domain.EventPublisher.
+func (b *EventBus) Publish(ctx context.Context, events ...domain.Event) error {
+	for _, event := range events {
+		slog.InfoContext(ctx, "domain_event", "event", event.EventName(), "event_id", event.Metadata().ID)
+		for _, handle := range b.handlers[event.EventName()] {
+			if err := handle(ctx, event); err != nil {
+				return fmt.Errorf("handle %s: %w", event.EventName(), err)
+			}
+		}
+	}
+	return nil
+}

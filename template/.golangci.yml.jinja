@@ -1,0 +1,57 @@
+version: "2"
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - contextcheck
+    - copyloopvar
+    - errorlint
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - nolintlint
+    - revive
+    - sloglint
+    - testifylint
+    - unconvert
+    - unparam
+    - usestdlibvars
+  settings:
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: exported
+          arguments: [disableStutteringCheck]
+        - name: indent-error-flow
+        - name: package-comments
+        - name: receiver-naming
+        - name: unexported-return
+        - name: unused-parameter
+        - name: var-naming
+          arguments: [[], [], [{skip-package-name-checks: true}]]
+    sloglint:
+      context: scope # pass ctx when there is one, so the log carries its trace
+      static-msg: true
+      key-naming-case: snake
+  exclusions:
+    generated: strict
+    presets: [std-error-handling]
+    rules:
+      - path: _test\.go
+        linters: [contextcheck, errcheck, gosec, unparam]
+
+formatters:
+  enable: [gofmt, goimports]
+  settings:
+    goimports:
+      local-prefixes: ["{{ module_path }}"]
+
+run:
+  timeout: 5m

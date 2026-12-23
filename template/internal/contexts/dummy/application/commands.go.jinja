@@ -1,0 +1,109 @@
+package application
+
+import (
+	"context"
+	"log/slog"
+
+	"{{ module_path }}/internal/contexts/dummy/domain"
+	"{{ module_path }}/internal/contexts/shared/application"
+	shared "{{ module_path }}/internal/contexts/shared/domain"
+)
+
+// CreateDummy creates a dummy and publishes its events.
+type CreateDummy struct {
+	uow       application.UnitOfWork
+	dummies   domain.DummyRepository
+	publisher shared.EventPublisher
+}
+
+// NewCreateDummy injects the ports the use case needs.
+func NewCreateDummy(
+	uow application.UnitOfWork, dummies domain.DummyRepository, publisher shared.EventPublisher,
+) *CreateDummy {
+	return &CreateDummy{uow: uow, dummies: dummies, publisher: publisher}
+}
+
+// Execute runs the use case.
+func (c *CreateDummy) Execute(ctx context.Context, input CreateDummyInput) (DummyOutput, error) {
+	dummy, err := domain.NewDummy(input.Name, input.Description)
+	if err != nil {
+		return DummyOutput{}, err
+	}
+	err = c.uow.Do(ctx, func(ctx context.Context) error {
+		if err := c.dummies.Add(ctx, dummy); err != nil {
+			return err
+		}
+		return c.publisher.Publish(ctx, dummy.PullEvents()...)
+	})
+	if err != nil {
+		return DummyOutput{}, err
+	}
+	slog.InfoContext(ctx, "dummy.created", "dummy_id", dummy.ID)
+	return newDummyOutput(dummy), nil
+}
+
+// UpdateDummy changes the details of a dummy.
+type UpdateDummy struct {
+	uow     application.UnitOfWork
+	dummies domain.DummyRepository
+}
+
+// NewUpdateDummy injects the ports the use case needs.
+func NewUpdateDummy(uow application.UnitOfWork, dummies domain.DummyRepository) *UpdateDummy {
+	return &UpdateDummy{uow: uow, dummies: dummies}
+}
+
+// Execute runs the use case.
+func (c *UpdateDummy) Execute(ctx context.Context, rawID string, input UpdateDummyInput) (DummyOutput, error) {
+	id, err := domain.ParseDummyID(rawID)
+	if err != nil {
+		return DummyOutput{}, err
+	}
+	var output DummyOutput
+	err = c.uow.Do(ctx, func(ctx context.Context) error {
+		dummy, err := c.dummies.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := dummy.UpdateDetails(input.Name, input.Description); err != nil {
+			return err
+		}
+		output = newDummyOutput(dummy)
+		return c.dummies.Update(ctx, dummy)
+	})
+	if err != nil {
+		return DummyOutput{}, err
+	}
+	slog.InfoContext(ctx, "dummy.updated", "dummy_id", id)
+	return output, nil
+}
+
+// DeleteDummy removes a dummy.
+type DeleteDummy struct {
+	uow     application.UnitOfWork
+	dummies domain.DummyRepository
+}
+
+// NewDeleteDummy injects the ports the use case needs.
+func NewDeleteDummy(uow application.UnitOfWork, dummies domain.DummyRepository) *DeleteDummy {
+	return &DeleteDummy{uow: uow, dummies: dummies}
+}
+
+// Execute runs the use case.
+func (c *DeleteDummy) Execute(ctx context.Context, rawID string) error {
+	id, err := domain.ParseDummyID(rawID)
+	if err != nil {
+		return err
+	}
+	err = c.uow.Do(ctx, func(ctx context.Context) error {
+		if _, err := c.dummies.Get(ctx, id); err != nil {
+			return err
+		}
+		return c.dummies.Delete(ctx, id)
+	})
+	if err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "dummy.deleted", "dummy_id", id)
+	return nil
+}

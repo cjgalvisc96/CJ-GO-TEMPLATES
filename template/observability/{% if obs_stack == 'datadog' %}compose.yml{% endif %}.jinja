@@ -1,0 +1,28 @@
+# Local observability stack — start it with `task observability:up`.
+#
+#   app (OpenTelemetry SDK) --OTLP/gRPC :4317--> otel-collector --> Datadog
+#
+# The collector needs DD_API_KEY (and DD_SITE for a non-US1 account) from .env.
+# It joins the network of the main stack, so the app container reaches it by name.
+# The app exports unless OBSERVABILITY_ENABLE=false.
+name: {{ app_name }}-observability
+
+services:
+  otel-collector:
+    image: docker.io/otel/opentelemetry-collector-contrib:0.96.0
+    container_name: {{ app_name }}-otel-collector
+    command: ["--config=/etc/otel-collector.yaml"]
+    environment:
+      DD_API_KEY: ${DD_API_KEY:?set DD_API_KEY in .env}
+      DD_SITE: ${DD_SITE:-datadoghq.com}
+      DD_HOSTNAME: ${DD_HOSTNAME:-{{ app_name }}-local} # the host this stack reports as
+    volumes:
+      - ./otel-collector.yaml:/etc/otel-collector.yaml:ro
+    ports:
+      - "${HOST_OTLP_PORT:-4317}:4317" # OTLP gRPC — also reachable from an app running on the host
+    networks: [{{ app_name }}-net]
+
+networks:
+  {{ app_name }}-net:
+    name: {{ app_name }}-net
+    external: true

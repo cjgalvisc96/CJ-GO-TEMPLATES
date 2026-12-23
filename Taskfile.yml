@@ -1,0 +1,82 @@
+version: "3"
+
+silent: true
+
+tasks:
+  default:
+    desc: List available tasks
+    cmds:
+      - task --list-all
+
+  create-app:
+    desc: "Scaffold a new app: task create-app APP=my-app [FRAMEWORK=gin|echo|chi|fiber]"
+    summary: |
+      Scaffold a new modular-monolith application from this template.
+
+        task create-app APP=my-app
+        task create-app APP=my-app FRAMEWORK=gin GO_VERSION=1.27.5 GIT_REPO=gitlab
+        task create-app APP=my-app FRAMEWORK=chi MODULE=github.com/acme/my-app OUTPUT=~/code DESCRIPTION="Billing service"
+
+      APP             application name in kebab-case (required)
+      FRAMEWORK       gin | echo | chi | fiber (default: gin)
+      MODULE          Go module path, e.g. github.com/acme/my-app (default: APP)
+      GO_VERSION      Go version, 1.26 or newer, as 1.x or 1.x.y (default: 1.27.5)
+      GIT_REPO        github | gitlab: which CI pipeline to generate (default: gitlab)
+      DB              postgres | mongo | dynamo (default: postgres)
+      DB_NAME         database name (default: APP with underscores; unused by dynamo)
+      DB_MIGRATION    goose | atlas: migration tool for PostgreSQL (default: goose)
+      CONTAINER       docker | podman: engine used by the local stack (default: docker)
+      OWNER           local | dev | prod: the environment (default: local)
+      OBSERVABILITY   simple | complete: HTTP traces and metrics, or also database spans,
+                      logs, /metrics and more dashboards (default: complete)
+      OBSERVABILITY_ENGINE  datadog | grafana: where telemetry goes (default: datadog)
+      OUTPUT          parent directory; the project goes in OUTPUT/APP (default: next to this repo)
+      DEST            exact project directory instead, e.g. a freshly cloned empty repository
+      DESCRIPTION     one-line project description
+      SETUP=false     only render the files (skip go mod tidy, .env, git init and the first commit)
+      TEMPLATE=local  render this checkout, uncommitted changes included, instead of the
+                      published template
+    env:
+      APP: "{{.APP}}"
+      FRAMEWORK: "{{.FRAMEWORK}}"
+      MODULE: "{{.MODULE}}"
+      GO_VERSION: "{{.GO_VERSION}}"
+      GIT_REPO: "{{.GIT_REPO}}"
+      DB: "{{.DB}}"
+      DB_NAME: "{{.DB_NAME}}"
+      DB_MIGRATION: "{{.DB_MIGRATION}}"
+      CONTAINER: "{{.CONTAINER}}"
+      OWNER: "{{.OWNER}}"
+      OBSERVABILITY: "{{.OBSERVABILITY}}"
+      OBSERVABILITY_ENGINE: "{{.OBSERVABILITY_ENGINE}}"
+      OUTPUT: "{{.OUTPUT}}"
+      DEST: "{{.DEST}}"
+      DESCRIPTION: "{{.DESCRIPTION}}"
+      SETUP: '{{.SETUP | default "true"}}'
+      TEMPLATE: "{{.TEMPLATE}}"
+    cmds:
+      - ./scripts/create-app.sh
+
+  test:
+    desc: "Generate an app per framework and run its quality gate (narrow with FRAMEWORK=echo DB=mongo)"
+    env:
+      FRAMEWORK: "{{.FRAMEWORK}}"
+      MODULE: "{{.MODULE}}"
+      GO_VERSION: "{{.GO_VERSION}}"
+      GIT_REPO: "{{.GIT_REPO}}"
+      DB: "{{.DB}}"
+      DB_NAME: "{{.DB_NAME}}"
+      DB_MIGRATION: "{{.DB_MIGRATION}}"
+      CONTAINER: "{{.CONTAINER}}"
+      OWNER: "{{.OWNER}}"
+      OBSERVABILITY: "{{.OBSERVABILITY}}"
+      OBSERVABILITY_ENGINE: "{{.OBSERVABILITY_ENGINE}}"
+    cmds:
+      - ./scripts/test-template.sh
+
+  install-skill:
+    desc: Install the /create-app Claude Code skill for every project (~/.claude/skills)
+    cmds:
+      - mkdir -p "$HOME/.claude/skills/create-app"
+      - cp .claude/skills/create-app/SKILL.md "$HOME/.claude/skills/create-app/SKILL.md"
+      - echo "Installed → $HOME/.claude/skills/create-app/SKILL.md"

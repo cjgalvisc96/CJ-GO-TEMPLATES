@@ -1,0 +1,51 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+{%- if observability == 'complete' %}
+	"time"
+{%- endif %}
+
+	"github.com/gin-contrib/cors"
+	"github.com/gin-gonic/gin"
+	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
+
+	"{{ module_path }}/internal/core/config"
+)
+
+// useMiddleware installs the middleware, outermost first.
+func useMiddleware(router *gin.Engine, cfg config.Config) {
+{%- if observability == 'complete' %}
+	router.Use(countRequests)
+{%- endif %}
+	// One span and one set of HTTP metrics per request.
+	router.Use(otelgin.Middleware(cfg.AppName, otelgin.WithFilter(func(r *http.Request) bool {
+		return !isProbe(r.URL.Path)
+	})))
+	if origins := cfg.CORSOrigins(); len(origins) > 0 {
+		router.Use(cors.New(cors.Config{
+			AllowOrigins: origins, AllowMethods: corsMethods, AllowHeaders: corsHeaders,
+		}))
+	}
+	router.Use(handleErrors)
+}
+{% if observability == 'complete' %}
+func countRequests(c *gin.Context) {
+	started := time.Now()
+	c.Next()
+	observeRequest(c.Request.Method, c.FullPath(), c.Writer.Status(), started)
+}
+{% endif %}
+// handleErrors answers for the handlers that ended with c.Error or a panic.
+func handleErrors(c *gin.Context) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			c.AbortWithStatusJSON(toErrorResponse(c.Request.Context(), fmt.Errorf("panic: %v", recovered)))
+		}
+	}()
+	c.Next()
+	if err := c.Errors.Last(); err != nil && !c.Writer.Written() {
+		c.JSON(toErrorResponse(c.Request.Context(), err.Err))
+	}
+}

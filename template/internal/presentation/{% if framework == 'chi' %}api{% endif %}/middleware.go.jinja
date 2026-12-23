@@ -1,0 +1,66 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+{%- if observability == 'complete' %}
+	"time"
+{%- endif %}
+
+	"github.com/go-chi/chi/v5"
+{%- if observability == 'complete' %}
+	"github.com/go-chi/chi/v5/middleware"
+{%- endif %}
+	"github.com/go-chi/cors"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
+	"{{ module_path }}/internal/core/config"
+)
+
+// useMiddleware installs the middleware, outermost first.
+func useMiddleware(router chi.Router, cfg config.Config) {
+{%- if observability == 'complete' %}
+	router.Use(countRequests)
+{%- endif %}
+	// One span and one set of HTTP metrics per request.
+	router.Use(otelhttp.NewMiddleware(
+		cfg.AppName,
+		otelhttp.WithFilter(func(r *http.Request) bool { return !isProbe(r.URL.Path) }),
+		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
+			return r.Method + " " + r.Pattern
+		}),
+		otelhttp.WithRouteTracking(),
+	))
+	if origins := cfg.CORSOrigins(); len(origins) > 0 {
+		router.Use(cors.Handler(cors.Options{
+			AllowedOrigins: origins, AllowedMethods: corsMethods, AllowedHeaders: corsHeaders,
+		}))
+	}
+	router.Use(recoverPanics)
+	// Innermost: it reads the pattern Chi leaves on the request once the route is matched.
+	router.Use(otelhttp.RouteMiddleware)
+}
+{% if observability == 'complete' %}
+func countRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		response := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		next.ServeHTTP(response, r)
+		status := response.Status()
+		if status == 0 {
+			status = http.StatusOK
+		}
+		observeRequest(r.Method, chi.RouteContext(r.Context()).RoutePattern(), status, started)
+	})
+}
+{% endif %}
+func recoverPanics(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				writeError(w, r, fmt.Errorf("panic: %v", recovered))
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}

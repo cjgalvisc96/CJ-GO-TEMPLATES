@@ -1,0 +1,74 @@
+package api
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+{%- if observability == 'complete' %}
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+{%- endif %}
+
+	"{{ module_path }}/internal/core/container"
+)
+
+// NewRouter builds the Chi router with every route.
+func NewRouter(app *container.Container) *chi.Mux {
+	router := chi.NewRouter()
+	useMiddleware(router, app.Config)
+
+	router.NotFound(handle(func(http.ResponseWriter, *http.Request) error {
+		return newStatusError(http.StatusNotFound)
+	}))
+	router.MethodNotAllowed(handle(func(http.ResponseWriter, *http.Request) error {
+		return newStatusError(http.StatusMethodNotAllowed)
+	}))
+
+	router.Get("/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, r, http.StatusOK, map[string]string{"service": app.Config.AppName, "docs": docsPath})
+	})
+	router.Get(healthPath, func(w http.ResponseWriter, r *http.Request) {
+		status, body := checkHealth(r.Context(), app)
+		writeJSON(w, r, status, body)
+	})
+	router.Get(docsPath, static("text/html; charset=utf-8", docsPage))
+	router.Get(openAPIPath, static("application/yaml", openAPISpec))
+{%- if observability == 'complete' %}
+	router.Method(http.MethodGet, metricsPath, promhttp.Handler())
+{%- endif %}
+
+	router.Route(apiPrefix, func(v1 chi.Router) {
+		v1.Route("/dummies", dummyRoutes(app.Dummy))
+	})
+	return router
+}
+
+// handle adapts a handler that may fail: the error becomes the response.
+func handle(handler func(w http.ResponseWriter, r *http.Request) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := handler(w, r); err != nil {
+			writeError(w, r, err)
+		}
+	}
+}
+
+func writeError(w http.ResponseWriter, r *http.Request, err error) {
+	status, body := toErrorResponse(r.Context(), err)
+	writeJSON(w, r, status, body)
+}
+
+func writeJSON(w http.ResponseWriter, r *http.Request, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		slog.WarnContext(r.Context(), "response.not_sent", "error", err)
+	}
+}
+
+func static(contentType string, content []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		_, _ = w.Write(content)
+	}
+}

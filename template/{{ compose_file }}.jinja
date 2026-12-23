@@ -1,0 +1,150 @@
+{%- set net = app_name ~ '-net' -%}
+{%- set steps = {'goose': 'goose migrations -> ', 'atlas': 'Atlas migrations -> ', 'init': 'table creation -> ', 'none': ''}[migrations] -%}
+# Local stack: {{ db_title }} -> {{ steps }}API (hot reload).
+# Bring it up with `task {{ container }}:up`.
+name: {{ app_name }}
+
+{% set one_shot = migrations in ['goose', 'init'] -%}
+# {{ 'The one-shot job below runs on the same image and settings as the API.' if one_shot else 'The API: image and settings.' }}
+x-app: &app
+  build:
+    context: .
+    dockerfile: {{ container_file }}
+    target: dev
+  image: local/{{ app_name }}:dev
+  env_file: .env
+  environment:
+{%- if db == 'dynamo' %}
+    DYNAMODB_ENDPOINT_URL: http://db:8000
+{%- else %}
+    DB_HOST: db
+    DB_PORT: "{{ db_port }}"
+{%- endif %}
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://{{ app_name }}-otel-collector:4317
+  volumes:
+    - .:/app:ro
+  networks: [{{ net }}]
+
+services:
+  app:
+    <<: *app
+    container_name: {{ app_name }}-api
+    ports:
+      - "${HOST_API_PORT:-8000}:8000"
+    depends_on:
+{%- if migrations == 'goose' %}
+      migrate:
+        condition: service_completed_successfully
+{%- elif migrations == 'atlas' %}
+      atlas:
+        condition: service_completed_successfully
+{%- elif migrations == 'init' %}
+      db-init:
+        condition: service_completed_successfully
+{%- else %}
+      db:
+        condition: service_healthy
+{%- endif %}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  db:
+    container_name: {{ app_name }}-db
+    networks: [{{ net }}]
+{%- if db == 'postgres' %}
+    image: docker.io/library/postgres:18-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME:-{{ db_name }}}
+      POSTGRES_USER: ${DB_USER:-{{ snake_name }}}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
+    ports:
+      - "${HOST_DB_PORT:-5432}:5432"
+    volumes:
+      - {{ app_name }}-db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+{%- elif db == 'mongo' %}
+    image: docker.io/library/mongo:8
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${DB_USER:-{{ snake_name }}}
+      MONGO_INITDB_ROOT_PASSWORD: ${DB_PASSWORD:-changeme}
+    ports:
+      - "${HOST_DB_PORT:-27017}:27017"
+    volumes:
+      - {{ app_name }}-db-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+{%- else %}
+    # DynamoDB Local, in memory: the data is gone when the container stops.
+    image: docker.io/amazon/dynamodb-local:latest
+    ports:
+      - "${HOST_DB_PORT:-8100}:8000"
+    healthcheck:
+      # Any HTTP answer (even 400) means the endpoint is up.
+      test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:8000"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+{%- endif %}
+{%- if migrations == 'goose' %}
+
+  # One-shot: applies migrations/*.sql before the API starts.
+  migrate:
+    <<: *app
+    container_name: {{ app_name }}-migrate
+    command: ["go", "run", "-buildvcs=false", "./cmd/migrate", "up"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+{%- elif migrations == 'atlas' %}
+
+  # One-shot: applies migrations/versions/*.sql before the API starts.
+  atlas:
+    image: docker.io/arigaio/atlas:latest-community
+    container_name: {{ app_name }}-atlas
+    command: >-
+      migrate apply
+      --url postgres://${DB_USER:-{{ snake_name }}}:${DB_PASSWORD:-changeme}@db:5432/${DB_NAME:-{{ db_name }}}?sslmode=disable
+      --dir file://versions
+    working_dir: /migrations
+    volumes:
+      - ./migrations:/migrations:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [{{ net }}]
+    restart: "no"
+{%- elif migrations == 'init' %}
+
+  # One-shot: creates the missing tables before the API starts.
+  db-init:
+    <<: *app
+    container_name: {{ app_name }}-db-init
+    command: ["go", "run", "-buildvcs=false", "./cmd/db-init"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+{%- endif %}
+{%- if db != 'dynamo' %}
+
+volumes:
+  {{ app_name }}-db-data:
+    name: {{ app_name }}-db-data
+{%- endif %}
+
+networks:
+  {{ net }}:
+    name: {{ net }}
+    driver: bridge

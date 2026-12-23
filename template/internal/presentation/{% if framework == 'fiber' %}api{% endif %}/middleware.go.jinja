@@ -1,0 +1,64 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+{%- if observability == 'complete' %}
+	"time"
+{%- endif %}
+
+	"github.com/gofiber/contrib/v3/otel"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/cors"
+
+	"{{ module_path }}/internal/core/config"
+)
+
+// useMiddleware installs the middleware, outermost first.
+func useMiddleware(router *fiber.App, cfg config.Config) {
+{%- if observability == 'complete' %}
+	router.Use(countRequests)
+{%- endif %}
+	// One span and one set of HTTP metrics per request.
+	router.Use(otel.New(otel.WithNext(func(c fiber.Ctx) bool { return isProbe(c.Path()) })))
+	if origins := cfg.CORSOrigins(); len(origins) > 0 {
+		router.Use(cors.New(cors.Config{
+			AllowOrigins: origins, AllowMethods: corsMethods, AllowHeaders: corsHeaders,
+		}))
+	}
+	router.Use(handleErrors)
+}
+{% if observability == 'complete' %}
+func countRequests(c fiber.Ctx) error {
+	started := time.Now()
+	err := c.Next()
+	route := c.FullPath()
+	if c.Response().StatusCode() == fiber.StatusNotFound && route == "/" {
+		route = "" // no route matched: Fiber is left on this middleware's own
+	}
+	observeRequest(c.Method(), route, c.Response().StatusCode(), started)
+	return err
+}
+{% endif %}
+// handleErrors answers for the handlers that returned an error or panicked. It is the
+// innermost middleware, so telemetry sees the status the client gets.
+func handleErrors(c fiber.Ctx) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = respondError(c, fmt.Errorf("panic: %v", recovered))
+		}
+	}()
+	if err := c.Next(); err != nil {
+		return respondError(c, err)
+	}
+	return nil
+}
+
+func respondError(c fiber.Ctx, err error) error {
+	// Fiber's own errors, such as an unknown route, carry their status.
+	if routing, ok := errors.AsType[*fiber.Error](err); ok {
+		err = newStatusError(routing.Code)
+	}
+	status, body := toErrorResponse(c.Context(), err)
+	return c.Status(status).JSON(body)
+}

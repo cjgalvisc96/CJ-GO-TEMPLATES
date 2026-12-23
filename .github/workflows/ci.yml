@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  born-green:
+    name: Generated ${{ matrix.framework }} app on ${{ matrix.db }} (${{ matrix.observability }} observability, ${{ matrix.engine }}, ${{ matrix.migration }}) passes its quality gate
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [gin, echo, chi, fiber]
+        observability: [simple, complete]
+        engine: [datadog]
+        migration: [goose]
+        db: [postgres]
+        include:
+          - {framework: gin, observability: complete, engine: grafana, migration: goose, db: postgres}
+          - {framework: echo, observability: simple, engine: grafana, migration: goose, db: postgres}
+          - {framework: gin, observability: complete, engine: datadog, migration: atlas, db: postgres}
+          - {framework: gin, observability: complete, engine: datadog, migration: goose, db: mongo}
+          - {framework: gin, observability: complete, engine: datadog, migration: goose, db: dynamo}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.27.5
+          cache: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          ignore-nothing-to-cache: true
+
+      - name: Install Task
+        uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git identity (create-app makes a first commit)
+        run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@example.invalid"
+
+      - name: Generate and check
+        run: task test FRAMEWORK=${{ matrix.framework }} OBSERVABILITY=${{ matrix.observability }} OBSERVABILITY_ENGINE=${{ matrix.engine }} DB_MIGRATION=${{ matrix.migration }} DB=${{ matrix.db }}

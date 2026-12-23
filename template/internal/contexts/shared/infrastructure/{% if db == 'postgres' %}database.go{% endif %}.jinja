@@ -1,0 +1,84 @@
+{%- set complete = observability == 'complete' -%}
+// Package infrastructure holds the adapters every bounded context shares: the database
+// and the event bus.
+package infrastructure
+
+import (
+	"context"
+	"fmt"
+{% if complete %}
+	"github.com/exaring/otelpgx"
+{%- endif %}
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Querier runs SQL, on the pool or on a transaction. It satisfies the DBTX interface of
+// the code sqlc generates.
+type Querier interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// Database is a PostgreSQL connection pool and the Unit of Work on top of it.
+type Database struct {
+	pool *pgxpool.Pool
+}
+
+// NewDatabase opens a pool; connections are made on first use.
+func NewDatabase(ctx context.Context, dsn string, maxConns int32) (*Database, error) {
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse the database DSN: %w", err)
+	}
+	poolConfig.MaxConns = maxConns
+{%- if complete %}
+	// One client span per statement, inside the request's trace.
+	poolConfig.ConnConfig.Tracer = otelpgx.NewTracer(otelpgx.WithDisableAcquireTracer())
+{%- endif %}
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	if err != nil {
+		return nil, fmt.Errorf("open the database pool: %w", err)
+	}
+{%- if complete %}
+	if err := otelpgx.RecordStats(pool); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("measure the database pool: %w", err)
+	}
+{%- endif %}
+	return &Database{pool: pool}, nil
+}
+
+type transactionKey struct{}
+
+// Querier returns the transaction in progress, or the pool outside of one. Repositories
+// call it for every statement, so they take part in the caller's Unit of Work.
+func (d *Database) Querier(ctx context.Context) Querier {
+	if tx, ok := ctx.Value(transactionKey{}).(pgx.Tx); ok {
+		return tx
+	}
+	return d.pool
+}
+
+// Do implements application.UnitOfWork.
+func (d *Database) Do(ctx context.Context, fn func(ctx context.Context) error) error {
+	if _, nested := ctx.Value(transactionKey{}).(pgx.Tx); nested {
+		return fn(ctx)
+	}
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		return fn(context.WithValue(ctx, transactionKey{}, tx))
+	})
+}
+
+// Ping checks that the database answers.
+func (d *Database) Ping(ctx context.Context) error {
+	return d.pool.Ping(ctx)
+}
+
+// Close waits for the connections in use and closes the pool.
+func (d *Database) Close(context.Context) error {
+	d.pool.Close()
+	return nil
+}

@@ -1,0 +1,29 @@
+package api
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"{{ module_path }}/internal/core/container"
+)
+
+const healthTimeout = 2 * time.Second
+
+// HealthResponse reports every dependency the service cannot work without.
+type HealthResponse struct {
+	Status string            `json:"status"`
+	Checks map[string]string `json:"checks"`
+}
+
+func checkHealth(ctx context.Context, app *container.Container) (int, HealthResponse) {
+	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
+	defer cancel()
+	if err := app.Database.Ping(ctx); err != nil {
+		slog.ErrorContext(ctx, "health.degraded", "check", "database", "error", err)
+		return http.StatusServiceUnavailable,
+			HealthResponse{Status: "degraded", Checks: map[string]string{"database": "unavailable"{{ '}}' }}
+	}
+	return http.StatusOK, HealthResponse{Status: "ok", Checks: map[string]string{"database": "ok"{{ '}}' }}
+}

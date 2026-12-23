@@ -1,0 +1,69 @@
+---
+name: add-use-case
+description: >-
+  Add a command (write) or query (read) use case to an existing bounded context, with its input
+  and output structs, constructor-injected ports, wiring, a {{ framework_title }} route, and tests.
+---
+
+# Skill: Add a Use Case
+
+Use this to add behaviour to an **existing** context. A use case lives in the context's
+`application/`, depends only on its `domain/`, and is exposed through the API. Follow
+`.harness/rules/architecture.md` and `.harness/rules/coding-style.md`. The `dummy` context is the
+reference.
+
+## Command or query?
+
+- **Command** (`application/commands.go`) — a **write**: it changes state (e.g. `CreateDummy`),
+  inside a Unit of Work.
+- **Query** (`application/queries.go`) — a **read**: it returns data and changes nothing (e.g.
+  `ListDummies`). A listing returns an `application.Page[T]`; the handler encodes it with
+  `newPageResponse`.
+
+## Steps
+
+### 1. Domain first, if the rules change
+
+If the use case changes state the aggregate should own, add the behaviour (and its invariants) to
+the entity in `domain/`, returning an error from `domain/errors.go`. If it needs new persistence,
+add the method to the port and implement it in `infrastructure/repository.go`
+{%- if db == 'postgres' %}
+(write the SQL in `queries.sql`, then `task sqlc:generate`)
+{%- endif %}.
+
+### 2. Write the use case
+
+Add the input/output structs it needs to `application/dto.go`, then one type with a single
+`Execute`, its ports injected through the constructor, and no database or web-framework concerns:
+
+```go
+// ArchiveDummy hides a dummy from the listings.
+type ArchiveDummy struct {
+	uow     application.UnitOfWork
+	dummies domain.DummyRepository
+}
+
+func (c *ArchiveDummy) Execute(ctx context.Context, rawID string) (DummyOutput, error)
+```
+
+### 3. Wire it
+
+Add a field to the `Module` in the context's `module.go` and build it in `NewModule`.
+
+### 4. Expose it
+
+Add a handler in `internal/presentation/api/<context>_handlers.go`: decode, call the use case,
+encode through `<context>_schemas.go`. Describe the route in `openapi.yaml`. A new kind of domain
+error gets its HTTP status in `errors.go`.
+
+### 5. Tests
+
+- **Unit** (next to the use case) — against the in-memory fakes: happy path, edge cases, errors.
+- **Integration** (`tests/integration/`) — the new route over real HTTP, and any new repository
+  method.
+
+## Verify
+
+```bash
+task check:all
+```

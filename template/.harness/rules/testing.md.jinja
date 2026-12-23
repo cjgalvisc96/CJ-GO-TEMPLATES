@@ -1,0 +1,27 @@
+# Rule: Testing
+
+Enforced via `task test:coverage` (part of `task check:all`).
+
+## Coverage gate
+
+- Overall coverage must be **≥ 95%** (`COVERAGE_MIN` in `Taskfile.yml`).
+- A change that drops coverage below the threshold fails the gate. Do not lower the threshold to
+  pass.
+
+## Test tiers
+
+- **Unit** (`*_test.go` next to the code) — the bulk. Domain logic and use cases, exercised
+  against the **in-memory fakes** in `application/fakes_test.go`. No database, no web framework.
+- **Integration** (`tests/integration/`) — the real repositories and the real HTTP API against a
+  throwaway {{ db_title }} container. `newApp(t)` gives each test {{ {'postgres': 'its own migrated database', 'mongo': 'its own database', 'dynamo': 'its own tables'}[db] }}.
+- **Architecture** (`tests/architecture/`) — the layer boundaries.
+
+Every tier covers happy paths, edge cases, and error scenarios.
+
+## When adding code
+
+- Add tests in the same change as the code.
+- A new use case ships with unit tests (happy/edge/error) using fakes; a new repository ships with
+  an integration test; a new route ships with an API test in `tests/integration/`.
+- Use `require` when the test cannot go on, `assert` otherwise; table tests for variations.
+- Tests run in parallel and with the race detector — never depend on test ordering or shared state.

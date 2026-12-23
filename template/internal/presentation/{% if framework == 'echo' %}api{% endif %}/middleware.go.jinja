@@ -1,0 +1,62 @@
+package api
+
+import (
+	"fmt"
+{%- if observability == 'complete' %}
+	"time"
+{%- endif %}
+
+	echootel "github.com/labstack/echo-opentelemetry"
+	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
+
+	"{{ module_path }}/internal/core/config"
+)
+
+// useMiddleware installs the middleware, outermost first.
+func useMiddleware(router *echo.Echo, cfg config.Config) {
+{%- if observability == 'complete' %}
+	router.Use(countRequests)
+{%- endif %}
+	// One span and one set of HTTP metrics per request.
+	router.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
+		Skipper: func(c *echo.Context) bool { return isProbe(c.Path()) },
+	}))
+	if origins := cfg.CORSOrigins(); len(origins) > 0 {
+		router.Use(middleware.CORSWithConfig(middleware.CORSConfig{
+			AllowOrigins: origins, AllowMethods: corsMethods, AllowHeaders: corsHeaders,
+		}))
+	}
+	router.Use(handleErrors)
+}
+{% if observability == 'complete' %}
+func countRequests(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		started := time.Now()
+		err := next(c)
+		_, status := echo.ResolveResponseStatus(c.Response(), err)
+		observeRequest(c.Request().Method, c.Path(), status, started)
+		return err
+	}
+}
+{% endif %}
+// handleErrors answers for the handlers that returned an error or panicked. It is the
+// innermost middleware, so telemetry sees the status the client gets.
+func handleErrors(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c *echo.Context) (err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				err = c.JSON(toErrorResponse(c.Request().Context(), fmt.Errorf("panic: %v", recovered)))
+			}
+		}()
+		err = next(c)
+		if err == nil {
+			return nil
+		}
+		// Echo's own errors, such as an unknown route, carry their status.
+		if status := echo.StatusCode(err); status != 0 {
+			err = newStatusError(status)
+		}
+		return c.JSON(toErrorResponse(c.Request().Context(), err))
+	}
+}

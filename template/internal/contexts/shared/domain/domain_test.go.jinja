@@ -1,0 +1,59 @@
+package domain_test
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"{{ module_path }}/internal/contexts/shared/domain"
+)
+
+const uuidText = "3f2a9c1e-5b7d-4e8a-9c0b-1d2e3f4a5b6c"
+
+func TestNewIDIsUniqueAndPrefixed(t *testing.T) {
+	first, second := domain.NewID("dummy"), domain.NewID("dummy")
+	assert.NotEqual(t, first, second)
+
+	parsed, err := domain.ParseID("dummy", first)
+	require.NoError(t, err)
+	assert.Equal(t, first, parsed)
+}
+
+func TestParseIDRejectsMalformedIDs(t *testing.T) {
+	for _, raw := range []string{
+		"", "not-an-id", uuidText, "other-" + uuidText, "dummy-", "dummy-123",
+		"dummy-3f2a9c1e5b7d4e8a9c0b1d2e3f4a5b6c", "dummy-{" + uuidText + "}",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			_, err := domain.ParseID("dummy", raw)
+			assert.Equal(t, domain.KindInvalid, domain.KindOf(err))
+		})
+	}
+}
+
+func TestKindOf(t *testing.T) {
+	notFound := domain.NewNotFoundError("Dummy", "dummy-1")
+	assert.Equal(t, "DummyNotFound", notFound.Code)
+	require.EqualError(t, notFound, "Dummy not found: dummy-1")
+	assert.Equal(t, domain.KindNotFound, domain.KindOf(fmt.Errorf("wrapped: %w", notFound)))
+	assert.Equal(t, domain.KindConflict, domain.KindOf(domain.NewConflictError("Taken", "taken")))
+	assert.Equal(t, domain.KindUnknown, domain.KindOf(errors.New("disk full")))
+}
+
+type happened struct{ domain.EventMetadata }
+
+func (happened) EventName() string { return "Happened" }
+
+func TestRecorderKeepsEventsUntilPulled(t *testing.T) {
+	var recorder domain.EventRecorder
+	recorder.Record(happened{domain.NewEventMetadata()})
+
+	events := recorder.PullEvents()
+
+	require.Len(t, events, 1)
+	assert.False(t, events[0].Metadata().OccurredAt.IsZero())
+	assert.Empty(t, recorder.PullEvents())
+}

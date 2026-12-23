@@ -1,0 +1,55 @@
+package application
+
+import (
+	"context"
+
+	"{{ module_path }}/internal/contexts/dummy/domain"
+	"{{ module_path }}/internal/contexts/shared/application"
+)
+
+// GetDummy reads one dummy.
+type GetDummy struct {
+	dummies domain.DummyRepository
+}
+
+// NewGetDummy injects the port the use case needs.
+func NewGetDummy(dummies domain.DummyRepository) *GetDummy {
+	return &GetDummy{dummies: dummies}
+}
+
+// Execute runs the use case.
+func (q *GetDummy) Execute(ctx context.Context, rawID string) (DummyOutput, error) {
+	id, err := domain.ParseDummyID(rawID)
+	if err != nil {
+		return DummyOutput{}, err
+	}
+	dummy, err := q.dummies.Get(ctx, id)
+	if err != nil {
+		return DummyOutput{}, err
+	}
+	return newDummyOutput(dummy), nil
+}
+
+// ListDummies reads a page of dummies, oldest first.
+type ListDummies struct {
+	dummies domain.DummyRepository
+}
+
+// NewListDummies injects the port the use case needs.
+func NewListDummies(dummies domain.DummyRepository) *ListDummies {
+	return &ListDummies{dummies: dummies}
+}
+
+// Execute runs the use case.
+func (q *ListDummies) Execute(ctx context.Context, limit, offset int) (application.Page[DummyOutput], error) {
+	page := application.Page[DummyOutput]{Items: []DummyOutput{}, Limit: limit, Offset: offset}
+	dummies, err := q.dummies.List(ctx, limit, offset)
+	if err != nil {
+		return page, err
+	}
+	for _, dummy := range dummies {
+		page.Items = append(page.Items, newDummyOutput(dummy))
+	}
+	page.Total, err = q.dummies.Count(ctx)
+	return page, err
+}

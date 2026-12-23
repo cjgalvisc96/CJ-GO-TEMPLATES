@@ -1,0 +1,70 @@
+# Rule: Coding Style
+
+Enforced by `task check:all` (golangci-lint, the compiler, deadcode). Style is checked, not
+optional. When in doubt, follow [Effective Go](https://go.dev/doc/effective_go) and the
+[Go code review comments](https://go.dev/wiki/CodeReviewComments).
+
+## Formatting & imports
+
+- `gofmt`, with imports in three groups (standard library, third party, this module):
+  `task fix:linter` does both.
+
+## Naming
+
+- Packages: short, lowercase, one word. Exported names do not repeat the package.
+- Use cases are named for their intent: `CreateDummy`, `ListDummies`; their method is `Execute`.
+- Ports read as capabilities: `DummyRepository`, `EventPublisher`.
+- When two imports are both called `domain`, alias the shared one: `shared "…/shared/domain"`.
+
+## Errors
+
+- Return errors; never panic for an expected failure, and never ignore one silently.
+- Wrap errors that come from a library with what was being done:
+  `fmt.Errorf("add dummy: %w", err)`. Compare with `errors.Is` / `errors.AsType`.
+- An error is either returned or logged, not both.
+- A broken business rule is a `*domain.Error`: its message is shown to the client. Anything else
+  is internal.
+
+## Context and concurrency
+
+- `ctx context.Context` is the first parameter of everything that does I/O. Do not store it.
+- Whoever starts a goroutine is responsible for how it ends.
+
+## Dead code
+
+- **deadcode** and `unused` must not flag anything. Delete dead code rather than commenting it out.
+
+## Design principles
+
+Every change is judged against these. Each one says what it means **in this codebase**.
+
+| Principle | What it means here |
+|---|---|
+| **SOLID** | One reason to change per type (a use case does one thing); depend on ports, not adapters; small interfaces; a new behaviour is a new type, not a flag in an old one. |
+| **DRY** | One source of truth for a rule or a value. Share through the `shared` kernel or a contract — but three similar lines are better than a wrong abstraction. |
+| **KISS** | The simplest arrangement that meets today's requirement. If a function does the job of a type, write the function. |
+| **YAGNI** | Nothing for a hypothetical future: no unused parameter, option, layer or extension point. |
+| **Low coupling** | Contexts know each other only through `contexts/shared/contracts`; layers only point inward; dependencies arrive through the constructor. |
+| **High cohesion** | What changes together lives together: one bounded context per business capability, one file per kind of thing inside a layer. |
+| **Modularity** | A bounded context is a self-contained vertical slice that can be added, moved or deleted without editing the others. |
+| **Extensibility** | Extend by adding — a use case, an adapter behind an existing port, a context — not by modifying working code. The ports are the extension points; do not invent more. |
+| **Legibility** | Code is read far more than written: intention-revealing names, short functions, no cleverness, comments only for the *why*. |
+| **Design patterns** | Use the ones already here (ports & adapters, repository, unit of work, CQRS-style commands and queries, dependency injection, domain events) and add another only when it removes **real** coupling or duplication. |
+
+### Without overengineering
+
+Overengineering is a **defect**, not sophistication. When two principles pull apart, the simpler
+code wins. Before adding an abstraction, an indirection or a pattern, check that:
+
+- it removes duplication or coupling that exists **today**, in at least two places;
+- the code is easier to read with it than without it;
+- nothing already in the project does the job.
+
+If any answer is no, do not add it.
+
+## Practical guidance
+
+- Inject dependencies through constructors — never build an adapter inside a use case.
+- Keep DTOs (application boundary) and request/response types (HTTP boundary) distinct, with small
+  functions that map one to the other.
+- Comment every exported name, starting with it; otherwise comment only the *why*.

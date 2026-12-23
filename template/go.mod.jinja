@@ -1,0 +1,82 @@
+{%- set complete = observability == 'complete' -%}
+module {{ module_path }}
+
+go {{ go_version }}
+
+require (
+{%- if db == 'dynamo' %}
+	github.com/aws/aws-sdk-go-v2 v1.51.2
+	github.com/aws/aws-sdk-go-v2/config v1.34.3
+	github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue v1.21.33
+	github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression v1.10.21
+	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.3
+{%- endif %}
+	github.com/caarlos0/env/v11 v11.4.2
+{%- if db == 'postgres' and complete %}
+	github.com/exaring/otelpgx v0.14.0
+{%- endif %}
+	github.com/getkin/kin-openapi v0.154.0
+{%- if framework == 'gin' %}
+	github.com/gin-contrib/cors v1.7.12
+	github.com/gin-gonic/gin v1.12.0
+{%- elif framework == 'chi' %}
+	github.com/go-chi/chi/v5 v5.5.0
+	github.com/go-chi/cors v1.2.2
+{%- endif %}
+	github.com/go-playground/validator/v10 v10.30.6
+{%- if framework == 'fiber' %}
+	github.com/gofiber/contrib/v3/otel v1.4.1
+	github.com/gofiber/fiber/v3 v3.8.0
+{%- endif %}
+	github.com/google/uuid v1.6.0
+{%- if db == 'postgres' %}
+	github.com/jackc/pgx/v5 v5.13.0
+{%- endif %}
+{%- if framework == 'echo' %}
+	github.com/labstack/echo-opentelemetry v0.0.4
+	github.com/labstack/echo/v5 v5.5.0
+{%- endif %}
+{%- if migrations == 'goose' %}
+	github.com/pressly/goose/v3 v3.30.2
+{%- endif %}
+{%- if complete %}
+	github.com/prometheus/client_golang v1.25.0
+{%- endif %}
+	github.com/stretchr/testify v1.12.1
+	github.com/testcontainers/testcontainers-go v0.45.0
+{%- if db == 'mongo' %}
+	go.mongodb.org/mongo-driver/v2 v2.11.0
+{%- endif %}
+{%- if complete %}
+	go.opentelemetry.io/contrib/bridges/otelslog v0.21.1
+{%- if db == 'dynamo' %}
+	go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws v0.73.0
+{%- elif db == 'mongo' %}
+	go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo v0.0.0-20261217170610-e5ae06438058
+{%- endif %}
+{%- endif %}
+{%- if framework == 'gin' %}
+	go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin v0.73.0
+{%- elif framework == 'chi' %}
+	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
+{%- endif %}
+{%- if complete %}
+	go.opentelemetry.io/contrib/instrumentation/runtime v0.73.0
+	go.opentelemetry.io/contrib/processors/minsev v0.17.1
+{%- endif %}
+	go.opentelemetry.io/otel v1.48.0
+{%- if complete %}
+	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc v0.24.0
+{%- endif %}
+	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.48.0
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0
+	go.opentelemetry.io/otel/sdk v1.48.0
+{%- if complete %}
+	go.opentelemetry.io/otel/sdk/log v1.48.0
+{%- endif %}
+	go.opentelemetry.io/otel/sdk/metric v1.48.0
+	go.opentelemetry.io/otel/trace v1.48.0
+)
+
+// Minimum version, for the fix of GO-2026-7051. `go mod tidy` drops it where it is not needed.
+require golang.org/x/net v0.64.0 // indirect

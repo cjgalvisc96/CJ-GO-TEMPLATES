@@ -1,0 +1,151 @@
+package application_test
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"{{ module_path }}/internal/contexts/dummy/application"
+	"{{ module_path }}/internal/contexts/shared/contracts"
+	shared "{{ module_path }}/internal/contexts/shared/domain"
+)
+
+const (
+	missingID   = "dummy-3f2a9c1e-5b7d-4e8a-9c0b-1d2e3f4a5b6c"
+	malformedID = "not-an-id"
+)
+
+func createDummy(t *testing.T, repo *fakeRepository, name string) application.DummyOutput {
+	t.Helper()
+	output, err := application.NewCreateDummy(fakeUnitOfWork{}, repo, &fakePublisher{}).
+		Execute(t.Context(), application.CreateDummyInput{Name: name, Description: "A thing"})
+	require.NoError(t, err)
+	return output
+}
+
+func TestCreateDummyPersistsAndPublishes(t *testing.T) {
+	repo, publisher := &fakeRepository{}, &fakePublisher{}
+
+	output, err := application.NewCreateDummy(fakeUnitOfWork{}, repo, publisher).
+		Execute(t.Context(), application.CreateDummyInput{Name: "Widget", Description: "A thing"})
+
+	require.NoError(t, err)
+	assert.Equal(t, "Widget", output.Name)
+	assert.Equal(t, "A thing", output.Description)
+	assert.Len(t, repo.dummies, 1)
+	require.Len(t, publisher.published, 1)
+	assert.Equal(t, "DummyCreated", publisher.published[0].EventName())
+}
+
+func TestCreateDummyErrors(t *testing.T) {
+	failure := errors.New("boom")
+	for name, test := range map[string]struct {
+		input     string
+		repo      *fakeRepository
+		publisher *fakePublisher
+		want      shared.ErrorKind
+	}{
+		"blank name":         {" ", &fakeRepository{}, &fakePublisher{}, shared.KindInvalid},
+		"failing repository": {"Widget", &fakeRepository{err: failure}, &fakePublisher{}, shared.KindUnknown},
+		"failing publisher":  {"Widget", &fakeRepository{}, &fakePublisher{err: failure}, shared.KindUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := application.NewCreateDummy(fakeUnitOfWork{}, test.repo, test.publisher).
+				Execute(t.Context(), application.CreateDummyInput{Name: test.input})
+			require.Error(t, err)
+			assert.Equal(t, test.want, shared.KindOf(err))
+		})
+	}
+}
+
+func TestUpdateDummy(t *testing.T) {
+	repo := &fakeRepository{}
+	created := createDummy(t, repo, "Widget")
+	update := application.NewUpdateDummy(fakeUnitOfWork{}, repo)
+	name, blank := "Gadget", " "
+
+	updated, err := update.Execute(t.Context(), created.ID, application.UpdateDummyInput{Name: &name})
+	require.NoError(t, err)
+	assert.Equal(t, application.DummyOutput{ID: created.ID, Name: "Gadget", Description: "A thing"}, updated)
+	assert.Equal(t, "Gadget", repo.dummies[0].Name)
+
+	_, err = update.Execute(t.Context(), created.ID, application.UpdateDummyInput{Name: &blank})
+	assert.Equal(t, shared.KindInvalid, shared.KindOf(err))
+}
+
+func TestDeleteDummy(t *testing.T) {
+	repo := &fakeRepository{}
+	created := createDummy(t, repo, "Widget")
+	require.NoError(t, application.NewDeleteDummy(fakeUnitOfWork{}, repo).Execute(t.Context(), created.ID))
+	assert.Empty(t, repo.dummies)
+}
+
+func TestGetAndListDummies(t *testing.T) {
+	repo := &fakeRepository{}
+	createDummy(t, repo, "A")
+	second := createDummy(t, repo, "B")
+
+	found, err := application.NewGetDummy(repo).Execute(t.Context(), second.ID)
+	require.NoError(t, err)
+	assert.Equal(t, second, found)
+
+	page, err := application.NewListDummies(repo).Execute(t.Context(), 1, 1)
+	require.NoError(t, err)
+	assert.Equal(t, []application.DummyOutput{second}, page.Items)
+	assert.Equal(t, int64(2), page.Total)
+
+	repo.err = errors.New("boom")
+	_, err = application.NewListDummies(repo).Execute(t.Context(), 1, 1)
+	require.ErrorIs(t, err, repo.err)
+}
+
+func TestMissingAndMalformedIDs(t *testing.T) {
+	repo := &fakeRepository{}
+	useCases := map[string]func(t *testing.T, id string) error{
+		"get": func(t *testing.T, id string) error {
+			t.Helper()
+			_, err := application.NewGetDummy(repo).Execute(t.Context(), id)
+			return err
+		},
+		"update": func(t *testing.T, id string) error {
+			t.Helper()
+			_, err := application.NewUpdateDummy(fakeUnitOfWork{}, repo).
+				Execute(t.Context(), id, application.UpdateDummyInput{})
+			return err
+		},
+		"delete": func(t *testing.T, id string) error {
+			t.Helper()
+			return application.NewDeleteDummy(fakeUnitOfWork{}, repo).Execute(t.Context(), id)
+		},
+	}
+	for name, execute := range useCases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, shared.KindNotFound, shared.KindOf(execute(t, missingID)))
+			assert.Equal(t, shared.KindInvalid, shared.KindOf(execute(t, malformedID)))
+		})
+	}
+}
+
+func TestContractServiceExposesOnlyThePublicView(t *testing.T) {
+	repo := &fakeRepository{}
+	created := createDummy(t, repo, "Widget")
+	service := application.NewDummyService(repo)
+
+	summary, found, err := service.GetDummy(t.Context(), created.ID)
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, contracts.DummySummary{ID: created.ID, Name: "Widget"}, summary)
+
+	_, found, err = service.GetDummy(t.Context(), missingID)
+	require.NoError(t, err)
+	assert.False(t, found)
+
+	_, _, err = service.GetDummy(t.Context(), malformedID)
+	assert.Equal(t, shared.KindInvalid, shared.KindOf(err))
+
+	repo.err = errors.New("boom")
+	_, _, err = service.GetDummy(t.Context(), created.ID)
+	require.ErrorIs(t, err, repo.err)
+}

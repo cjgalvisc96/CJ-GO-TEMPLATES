@@ -1,0 +1,84 @@
+package integration_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"{{ module_path }}/internal/contexts/dummy/domain"
+	"{{ module_path }}/internal/contexts/dummy/infrastructure"
+	shared "{{ module_path }}/internal/contexts/shared/domain"
+)
+
+func addDummy(t *testing.T, repository *infrastructure.DummyRepository, name string) *domain.Dummy {
+	t.Helper()
+	dummy, err := domain.NewDummy(name, "A thing")
+	require.NoError(t, err)
+	require.NoError(t, repository.Add(t.Context(), dummy))
+	time.Sleep(2 * time.Millisecond) // listings sort by creation time
+	return dummy
+}
+
+func TestRepositoryUpdatesAndSoftDeletes(t *testing.T) {
+	t.Parallel()
+	repository := infrastructure.NewDummyRepository(newApp(t).Database)
+	dummy := addDummy(t, repository, "Widget")
+
+	loaded, err := repository.Get(t.Context(), dummy.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "A thing", loaded.Description)
+	loaded.Name = "Gadget"
+	require.NoError(t, repository.Update(t.Context(), loaded))
+	loaded, err = repository.Get(t.Context(), dummy.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Gadget", loaded.Name)
+
+	require.NoError(t, repository.Delete(t.Context(), dummy.ID))
+	require.NoError(t, repository.Delete(t.Context(), dummy.ID), "deleting twice does nothing")
+
+	_, err = repository.Get(t.Context(), dummy.ID)
+	assert.Equal(t, shared.KindNotFound, shared.KindOf(err))
+	assert.Equal(t, shared.KindNotFound, shared.KindOf(repository.Update(t.Context(), loaded)))
+	count, err := repository.Count(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, count)
+}
+
+func TestRepositoryListsOldestFirst(t *testing.T) {
+	t.Parallel()
+	repository := infrastructure.NewDummyRepository(newApp(t).Database)
+	for _, name := range []string{"A", "B", "C"} {
+		addDummy(t, repository, name)
+	}
+
+	page, err := repository.List(t.Context(), 2, 1)
+	require.NoError(t, err)
+	require.Len(t, page, 2)
+	assert.Equal(t, "B", page[0].Name)
+	assert.Equal(t, "C", page[1].Name)
+
+	beyond, err := repository.List(t.Context(), 2, 10)
+	require.NoError(t, err)
+	assert.Empty(t, beyond)
+}
+
+func TestRepositoryReportsAnUnreachableDatabase(t *testing.T) {
+	t.Parallel()
+	repository := infrastructure.NewDummyRepository(wire(t, unreachableDatabase(newDatabaseConfig(t))).Database)
+	ctx := timeout(t)
+	dummy, err := domain.NewDummy("Widget", "")
+	require.NoError(t, err)
+
+	_, getErr := repository.Get(ctx, dummy.ID)
+	_, listErr := repository.List(ctx, 1, 0)
+	_, countErr := repository.Count(ctx)
+	for _, err := range []error{
+		getErr, listErr, countErr,
+		repository.Add(ctx, dummy), repository.Update(ctx, dummy), repository.Delete(ctx, dummy.ID),
+	} {
+		require.Error(t, err)
+		assert.Equal(t, shared.KindUnknown, shared.KindOf(err), "an outage is not a domain error")
+	}
+}

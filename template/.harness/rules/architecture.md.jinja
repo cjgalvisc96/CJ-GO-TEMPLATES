@@ -1,0 +1,63 @@
+# Rule: Architecture
+
+These are hard rules, enforced by `task check:architecture`
+(`tests/architecture/boundaries_test.go`). Do not weaken a rule to make a change pass — fix the
+change.
+
+## Dependency direction
+
+Within every bounded context under `internal/contexts/`:
+
+```
+domain ← application ← infrastructure   (imports point inward, never reversed)
+```
+
+- `domain` is plain Go: entities, value objects, events, errors and repository/port
+  **interfaces**. No database driver, no framework.
+- `application` depends only on `domain` and the shared kernel. One type per use case with an
+  `Execute` method, dependencies injected through its constructor, plain structs as input and
+  output.
+- `infrastructure` implements the domain ports on {{ db_title }}.
+
+## Keep it simple
+
+- Each layer is **one package** with a file per kind of thing. Split a file by aggregate only when
+  it grows past a few hundred lines.
+- Aggregate ids are `<prefix>-<uuid>` strings with their own type (`DummyID`), built on the shared
+  `NewID` / `ParseID`.
+- Interfaces belong to the package that **uses** them, and exist because something needs a second
+  implementation (a fake counts). Return concrete types.
+- Do not add a layer, interface or setting until something needs it.
+
+## Only `module.go` crosses layers
+
+A context's `module.go` is the **only** file permitted to import across its layers: it binds each
+port to its adapter.
+
+## Context isolation
+
+- Bounded contexts must **not** import each other. `shared` is the only common kernel, and it
+  never imports a bounded context.
+- Contexts communicate **only through contracts** in `contexts/shared/contracts/<context>.go`:
+  struct **messages** and one **service** interface per context — the equivalent of a `.proto`
+  file. Contracts contain no logic and import no layer.
+- The owning context implements its contract (`application/service.go`) and exposes it in its
+  `Module`. A consumer takes the contract in its constructor; `internal/core/container` passes the
+  provider's implementation in.
+- Messages carry ids and plain values — never an entity, a database row or a DTO of another
+  context.
+
+## Transactions
+
+- A command wraps its changes in one `uow.Do(ctx, …)` and passes the inner `ctx` to every call:
+  the transaction travels in it. Queries need none.
+- Domain events are published inside the unit, after the change.
+
+## Presentation purity
+
+- {{ framework_title }} is imported in `internal/presentation/` **only**.
+- Handlers decode, call one use case and encode — no business logic.
+- **Request/response types map to/from application structs, never to database rows.**
+- Handlers return errors as they are; `presentation/api/errors.go` is the only place that maps
+  them to HTTP. Unexpected errors never reach the client.
+- Every route is described in `openapi.yaml`; the integration tests validate the responses.

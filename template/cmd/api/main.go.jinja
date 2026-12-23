@@ -1,0 +1,61 @@
+// Command api serves the HTTP API.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"{{ module_path }}/internal/core/config"
+	"{{ module_path }}/internal/core/container"
+	"{{ module_path }}/internal/core/logging"
+	"{{ module_path }}/internal/core/telemetry"
+	"{{ module_path }}/internal/presentation/api"
+)
+
+const cleanupTimeout = 5 * time.Second
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("api.failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() (err error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(logging.New(os.Stdout, cfg.LogLevel))
+
+	shutdownTelemetry, err := telemetry.Configure(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	app, err := container.New(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// ctx is already cancelled here, so the cleanup gets its own deadline.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		// Telemetry that cannot be delivered must not turn a clean exit into a failure.
+		if telemetryErr := shutdownTelemetry(cleanupCtx); telemetryErr != nil {
+			slog.WarnContext(cleanupCtx, "telemetry.not_flushed", "error", telemetryErr)
+		}
+		err = errors.Join(err, app.Close(cleanupCtx))
+	}()
+
+	slog.InfoContext(ctx, "api.starting", "port", cfg.APIPort)
+	return api.Serve(ctx, fmt.Sprintf(":%d", cfg.APIPort), api.NewRouter(app))
+}

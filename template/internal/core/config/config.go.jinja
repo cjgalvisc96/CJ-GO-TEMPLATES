@@ -1,0 +1,102 @@
+// Package config reads the application settings from the environment.
+package config
+
+import (
+	"fmt"
+	"log/slog"
+{%- if db != 'dynamo' %}
+	"net"
+	"net/url"
+	"strconv"
+{%- endif %}
+	"strings"
+
+	"github.com/caarlos0/env/v11"
+)
+
+// Owner names the environment the service runs in.
+type Owner string
+
+// UnmarshalText accepts only the known environments, so a typo fails at startup.
+func (o *Owner) UnmarshalText(text []byte) error {
+	switch value := Owner(text); value {
+	case "local", "dev", "prod":
+		*o = value
+		return nil
+	default:
+		return fmt.Errorf("unknown owner %q (use local, dev or prod)", value)
+	}
+}
+
+// Config holds every setting; `.env.example` documents the variables.
+type Config struct {
+	Owner            Owner      `env:"OWNER" envDefault:"local"`
+	AppName          string     `env:"APP_NAME" envDefault:"{{ app_name }}"`
+	LogLevel         slog.Level `env:"LOG_LEVEL" envDefault:"INFO"`
+	APIPort          int        `env:"API_PORT" envDefault:"8000"`
+	CORSAllowOrigins string     `env:"CORS_ALLOW_ORIGINS" envDefault:"*"`
+{% if db == 'dynamo' %}
+	// Credentials come from the standard AWS chain (environment, profile, role).
+	AWSRegion string `env:"AWS_REGION" envDefault:"us-east-1"`
+	// Empty means the real AWS endpoint; set it for DynamoDB Local.
+	DynamoDBEndpointURL string `env:"DYNAMODB_ENDPOINT_URL"`
+	DynamoDBTablePrefix string `env:"DYNAMODB_TABLE_PREFIX"`
+{%- else %}
+	DBHost     string `env:"DB_HOST" envDefault:"localhost"`
+	DBPort     int    `env:"DB_PORT" envDefault:"{{ db_port }}"`
+	DBName     string `env:"DB_NAME" envDefault:"{{ db_name }}"`
+	DBUser     string `env:"DB_USER" envDefault:"{{ snake_name }}"`
+	DBPassword string `env:"DB_PASSWORD" envDefault:"changeme"`
+{%- if db == 'postgres' %}
+	DBSSLMode  string `env:"DB_SSLMODE" envDefault:"disable"`
+	DBMaxConns int32  `env:"DB_MAX_CONNS" envDefault:"20"`
+{%- else %}
+
+	DBAuthSource string `env:"DB_AUTH_SOURCE" envDefault:"admin"`
+{%- endif %}
+{%- endif %}
+
+	// Telemetry is exported over OTLP; OBSERVABILITY_ENABLE=false turns it off.
+	ObservabilityEnable bool   `env:"OBSERVABILITY_ENABLE" envDefault:"true"`
+	OTLPEndpoint        string `env:"OTEL_EXPORTER_OTLP_ENDPOINT" envDefault:"http://localhost:4317"`
+}
+
+// Load reads the configuration from the environment.
+func Load() (Config, error) {
+	cfg, err := env.ParseAs[Config]()
+	if err != nil {
+		return Config{}, fmt.Errorf("load configuration: %w", err)
+	}
+	return cfg, nil
+}
+{% if db != 'dynamo' %}
+// DatabaseDSN is the connection URL, with the credentials escaped.
+func (c Config) DatabaseDSN() string {
+	dsn := url.URL{
+{%- if db == 'postgres' %}
+		Scheme:   "postgres",
+		User:     url.UserPassword(c.DBUser, c.DBPassword),
+		Host:     net.JoinHostPort(c.DBHost, strconv.Itoa(c.DBPort)),
+		Path:     c.DBName,
+		RawQuery: url.Values{"sslmode": {c.DBSSLMode}}.Encode(),
+{%- else %}
+		Scheme:   "mongodb",
+		User:     url.UserPassword(c.DBUser, c.DBPassword),
+		Host:     net.JoinHostPort(c.DBHost, strconv.Itoa(c.DBPort)),
+		Path:     "/",
+		RawQuery: url.Values{"authSource": {c.DBAuthSource}}.Encode(),
+{%- endif %}
+	}
+	return dsn.String()
+}
+{% endif %}
+// CORSOrigins lists the allowed origins; empty disables CORS.
+func (c Config) CORSOrigins() []string {
+	var origins []string
+	for origin := range strings.SplitSeq(c.CORSAllowOrigins, ",") {
+		if origin = strings.TrimSpace(origin); origin != "" {
+			origins = append(origins, origin)
+		}
+	}
+	return origins
+}

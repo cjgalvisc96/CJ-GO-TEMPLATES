@@ -1,0 +1,58 @@
+package config_test
+
+import (
+	"log/slog"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"{{ module_path }}/internal/core/config"
+)
+
+func TestLoadReadsTheEnvironment(t *testing.T) {
+	t.Setenv("OWNER", "prod")
+	t.Setenv("LOG_LEVEL", "WARN")
+	t.Setenv("API_PORT", "9000")
+
+	cfg, err := config.Load()
+
+	require.NoError(t, err)
+	assert.Equal(t, config.Owner("prod"), cfg.Owner)
+	assert.Equal(t, slog.LevelWarn, cfg.LogLevel)
+	assert.Equal(t, 9000, cfg.APIPort)
+}
+
+func TestLoadRejectsInvalidValues(t *testing.T) {
+	for variable, value := range map[string]string{
+		"OWNER":     "staging",
+		"LOG_LEVEL": "LOUD",
+		"API_PORT":  "http",
+	} {
+		t.Run(variable, func(t *testing.T) {
+			t.Setenv(variable, value)
+			_, err := config.Load()
+			require.Error(t, err)
+		})
+	}
+}
+{% if db != 'dynamo' %}
+func TestDatabaseDSNEscapesCredentials(t *testing.T) {
+	cfg := config.Config{
+		DBUser: "u", DBPassword: "p@ss/word", DBHost: "h", DBPort: 1, DBName: "d",
+{%- if db == 'postgres' %} DBSSLMode: "require",
+{%- else %} DBAuthSource: "admin",
+{%- endif %}
+	}
+{%- if db == 'postgres' %}
+	assert.Equal(t, "postgres://u:p%40ss%2Fword@h:1/d?sslmode=require", cfg.DatabaseDSN())
+{%- else %}
+	assert.Equal(t, "mongodb://u:p%40ss%2Fword@h:1/?authSource=admin", cfg.DatabaseDSN())
+{%- endif %}
+}
+{% endif %}
+func TestCORSOrigins(t *testing.T) {
+	assert.Equal(t, []string{"http://a", "http://b"},
+		config.Config{CORSAllowOrigins: "http://a, http://b,"}.CORSOrigins())
+	assert.Empty(t, config.Config{}.CORSOrigins())
+}

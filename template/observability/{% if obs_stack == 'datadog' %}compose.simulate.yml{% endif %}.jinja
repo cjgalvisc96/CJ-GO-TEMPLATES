@@ -1,0 +1,20 @@
+# Datadog simulation — added on top of compose.yml when DD_SIMULATE=true in .env.
+#
+#   app --OTLP--> otel-collector --Datadog API--> fakeintake (instead of Datadog)
+#
+# fakeintake is Datadog's own test double: it accepts and records every request the
+# collector would send to Datadog. No account or API key is needed.
+# `task observability:check` shows what arrived.
+services:
+  otel-collector:
+    command: ["--config=/etc/otel-collector.yaml", "--config=/etc/otel-collector.simulate.yaml"]
+    volumes:
+      - ./otel-collector.simulate.yaml:/etc/otel-collector.simulate.yaml:ro
+    depends_on: [fakeintake]
+
+  fakeintake:
+    image: docker.io/datadog/fakeintake:latest
+    container_name: {{ app_name }}-fakeintake
+    ports:
+      - "${HOST_FAKEINTAKE_PORT:-8090}:80"
+    networks: [{{ app_name }}-net]

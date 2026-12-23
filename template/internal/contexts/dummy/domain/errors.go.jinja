@@ -1,0 +1,11 @@
+package domain
+
+import "{{ module_path }}/internal/contexts/shared/domain"
+
+// ErrEmptyDummyName is returned when a dummy would be left without a name.
+var ErrEmptyDummyName = domain.NewInvalidError("EmptyDummyName", "dummy name must not be empty")
+
+// NewDummyNotFoundError reports that no dummy has that id.
+func NewDummyNotFoundError(id DummyID) error {
+	return domain.NewNotFoundError("Dummy", string(id))
+}

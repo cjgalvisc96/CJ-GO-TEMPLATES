@@ -1,0 +1,204 @@
+# Questionnaire for the modular-monolith Go app template.
+# Driven by `task create-app APP=<name> FRAMEWORK=<framework>` or the /create-app
+# skill; running `copier copy --trust <this repo> <dest>` prompts for the same answers.
+
+_min_copier_version: "9.5.0"
+_subdirectory: template
+_templates_suffix: .jinja
+# .claude/ and CLAUDE.md are symlinks into .harness/ and must stay links.
+_preserve_symlinks: true
+
+# Post-render steps (this is why --trust is needed). They run for plain
+# `copier copy` too, so the template works from any machine without a checkout:
+#
+#   uvx copier copy --trust gh:cjgalvisc96/CJ-GO-TEMPLATES ./my-app
+#
+# Export SETUP=false to only render the files.
+_tasks:
+  # First-time bootstrap: go.mod pins the direct dependencies; this resolves the rest,
+  # writes go.sum, and seeds a local .env.
+  - command: >-
+      if [ "${SETUP:-true}" != false ]; then
+      go mod tidy && { [ -f .env ] || cp .env.example .env; };
+      fi
+    when: "{{ _copier_operation == 'copy' }}"
+  # A first commit, so the scaffold is a clean baseline to build on. Only when the
+  # destination is not already inside a git repository: an existing repository (e.g. a
+  # fresh clone) is left for its owner to commit.
+  - command: >-
+      if [ "${SETUP:-true}" != false ] && ! git rev-parse --git-dir >/dev/null 2>&1; then
+      git init --quiet --initial-branch=main && git add --all &&
+      { git commit --quiet --message "chore: scaffold {{ app_name }} from the {{ framework }} template"
+      || echo "First commit skipped: configure git user.name/user.email, then commit." >&2; };
+      fi
+    when: "{{ _copier_operation == 'copy' }}"
+
+_message_after_copy: |
+  Project "{{ app_name }}" ({{ framework_title }}) generated in {{ _copier_conf.dst_path }}
+
+app_name:
+  type: str
+  help: Application name (kebab-case — used for the containers, telemetry and docs)
+  placeholder: my-app
+  validator: >-
+    {% if not (app_name | regex_search('^[a-z][a-z0-9]*(-[a-z0-9]+)*$')) %}
+    Use lowercase letters, digits and single dashes; start with a letter (e.g. my-app).
+    {% endif %}
+
+# app_name as an identifier (computed, never asked).
+snake_name:
+  type: str
+  when: false
+  default: "{{ app_name | replace('-', '_') }}"
+
+framework:
+  type: str
+  help: Web framework for the presentation layer
+  choices:
+    Gin: gin
+    Echo: echo
+    Chi: chi
+    Fiber: fiber
+  default: gin
+
+module_path:
+  type: str
+  help: Go module path, e.g. github.com/acme/my-app
+  default: "{{ app_name }}"
+  validator: >-
+    {% if not (module_path | regex_search('^[a-z0-9][A-Za-z0-9._~-]*(/[A-Za-z0-9._~-]+)*$')) %}
+    Use a Go module path, e.g. github.com/acme/my-app.
+    {% elif module_path.split('/')[0] in ['archive', 'bufio', 'builtin', 'bytes', 'cmd', 'cmp', 'compress', 'container', 'context', 'crypto', 'database', 'debug', 'embed', 'encoding', 'errors', 'expvar', 'flag', 'fmt', 'go', 'hash', 'html', 'image', 'index', 'internal', 'io', 'iter', 'log', 'maps', 'math', 'mime', 'net', 'os', 'path', 'plugin', 'reflect', 'regexp', 'runtime', 'slices', 'sort', 'strconv', 'strings', 'structs', 'sync', 'syscall', 'testing', 'text', 'time', 'unicode', 'unique', 'unsafe', 'uuid', 'vendor', 'weak', 'main', 'std', 'all', 'tool', 'work'] %}
+    "{{ module_path }}" collides with the Go standard library — use a full path, e.g. github.com/acme/{{ app_name }}.
+    {% endif %}
+
+go_version:
+  type: str
+  help: Go version (1.26 or newer), e.g. 1.27 or 1.27.5
+  default: "1.27.5"
+  validator: >-
+    {% if not (go_version | regex_search('^1\\.(2[6-9]|[3-9][0-9])(\\.[0-9]+)?$')) %}
+    Use a 1.x or 1.x.y version, 1.26 or newer (the code relies on slog.NewMultiHandler).
+    {% endif %}
+
+db:
+  type: str
+  help: Database
+  choices:
+    PostgreSQL: postgres
+    MongoDB: mongo
+    Amazon DynamoDB: dynamo
+  default: postgres
+
+db_name:
+  type: str
+  help: Database name (not used by DynamoDB)
+  default: "{{ snake_name }}"
+  validator: >-
+    {% if not (db_name | regex_search('^[a-z][a-z0-9_]*$')) %}
+    Use lowercase letters, digits and underscores, starting with a letter (e.g. billing).
+    {% endif %}
+
+db_migration:
+  type: str
+  help: >-
+    Migration tool for PostgreSQL — goose: hand-written SQL migrations, embedded in the binary;
+    atlas: SQL migrations generated from a schema file by Atlas (Community edition)
+  choices:
+    Goose: goose
+    Atlas: atlas
+  default: goose
+
+container:
+  type: str
+  help: Container engine used by the local stack
+  choices:
+    Docker: docker
+    Podman: podman
+  default: docker
+
+owner:
+  type: str
+  help: Environment the generated .env describes (OWNER)
+  choices:
+    Local: local
+    Development: dev
+    Production: prod
+  default: local
+
+observability:
+  type: str
+  help: >-
+    Observability setup — simple: HTTP traces and metrics with one dashboard;
+    complete: adds database spans, logs, a /metrics endpoint and more dashboards
+  choices:
+    Simple: simple
+    Complete: complete
+  default: complete
+
+observability_engine:
+  type: str
+  help: >-
+    Where telemetry goes — datadog: the collector forwards to Datadog (needs an API key);
+    grafana: a local Tempo, Prometheus, Loki and Grafana stack
+  choices:
+    Datadog: datadog
+    Grafana: grafana
+  default: datadog
+
+git_repo:
+  type: str
+  help: Git hosting platform (decides which CI pipeline is generated)
+  choices:
+    GitHub (Actions): github
+    GitLab (CI/CD): gitlab
+  default: gitlab
+
+description:
+  type: str
+  help: One-line project description
+  default: "{{ app_name }} - a modular-monolith service"
+
+# --- computed values (never asked, never stored) ---
+db_title:
+  type: str
+  when: false
+  default: "{{ {'postgres': 'PostgreSQL', 'mongo': 'MongoDB', 'dynamo': 'DynamoDB'}[db] }}"
+
+db_port:
+  type: str
+  when: false
+  default: "{{ {'postgres': '5432', 'mongo': '27017', 'dynamo': '8000'}[db] }}"
+
+# How the schema reaches the database: goose or Atlas migrations (PostgreSQL, chosen with
+# db_migration), a table-creation command, or nothing at all.
+migrations:
+  type: str
+  when: false
+  default: "{{ {'postgres': db_migration, 'mongo': 'none', 'dynamo': 'init'}[db] }}"
+
+# Which local stack `observability/` holds: datadog, or the simple/complete Grafana one.
+obs_stack:
+  type: str
+  when: false
+  default: "{{ 'datadog' if observability_engine == 'datadog' else observability }}"
+
+compose_file:
+  type: str
+  when: false
+  default: "{{ 'compose.yml' if container == 'podman' else 'docker-compose.yml' }}"
+
+container_file:
+  type: str
+  when: false
+  default: "{{ 'Containerfile' if container == 'podman' else 'Dockerfile' }}"
+
+ci_file:
+  type: str
+  when: false
+  default: "{{ {'github': '.github/workflows/ci.yml', 'gitlab': '.gitlab-ci.yml'}[git_repo] }}"
+
+framework_title:
+  type: str
+  when: false
+  default: "{{ {'gin': 'Gin', 'echo': 'Echo', 'chi': 'Chi', 'fiber': 'Fiber'}[framework] }}"

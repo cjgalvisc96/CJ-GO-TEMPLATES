@@ -1,0 +1,37 @@
+// Package dummy is an example bounded context: a complete vertical slice to copy, rename
+// or delete once your own domain exists.
+package dummy
+
+import (
+	"{{ module_path }}/internal/contexts/dummy/application"
+	"{{ module_path }}/internal/contexts/dummy/infrastructure"
+	"{{ module_path }}/internal/contexts/shared/contracts"
+	shareddomain "{{ module_path }}/internal/contexts/shared/domain"
+	sharedinfra "{{ module_path }}/internal/contexts/shared/infrastructure"
+)
+
+// Module is the wired context. This file is the one place that knows which adapter backs
+// each port.
+type Module struct {
+	CreateDummy *application.CreateDummy
+	UpdateDummy *application.UpdateDummy
+	DeleteDummy *application.DeleteDummy
+	GetDummy    *application.GetDummy
+	ListDummies *application.ListDummies
+
+	// Service is what other contexts receive: the contract, never this context's internals.
+	Service contracts.DummyService
+}
+
+// NewModule wires the context.
+func NewModule(database *sharedinfra.Database, publisher shareddomain.EventPublisher) *Module {
+	dummies := infrastructure.NewDummyRepository(database)
+	return &Module{
+		CreateDummy: application.NewCreateDummy(database, dummies, publisher),
+		UpdateDummy: application.NewUpdateDummy(database, dummies),
+		DeleteDummy: application.NewDeleteDummy(database, dummies),
+		GetDummy:    application.NewGetDummy(dummies),
+		ListDummies: application.NewListDummies(dummies),
+		Service:     application.NewDummyService(dummies),
+	}
+}

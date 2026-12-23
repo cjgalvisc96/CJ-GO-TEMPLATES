@@ -1,0 +1,102 @@
+// Package infrastructure persists the dummy context on PostgreSQL.
+package infrastructure
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"{{ module_path }}/internal/contexts/dummy/domain"
+	"{{ module_path }}/internal/contexts/dummy/infrastructure/sqlc"
+	"{{ module_path }}/internal/contexts/shared/infrastructure"
+)
+
+// DummyRepository implements domain.DummyRepository.
+type DummyRepository struct {
+	database *infrastructure.Database
+}
+
+var _ domain.DummyRepository = (*DummyRepository)(nil)
+
+// NewDummyRepository returns a repository on that database.
+func NewDummyRepository(database *infrastructure.Database) *DummyRepository {
+	return &DummyRepository{database: database}
+}
+
+// queries run on the Unit of Work in progress, if there is one.
+func (r *DummyRepository) queries(ctx context.Context) *sqlc.Queries {
+	return sqlc.New(r.database.Querier(ctx))
+}
+
+// Add implements domain.DummyRepository.
+func (r *DummyRepository) Add(ctx context.Context, dummy *domain.Dummy) error {
+	err := r.queries(ctx).AddDummy(ctx, sqlc.AddDummyParams{
+		ID: string(dummy.ID), Name: dummy.Name, Description: dummy.Description,
+	})
+	if err != nil {
+		return fmt.Errorf("add dummy: %w", err)
+	}
+	return nil
+}
+
+// Get implements domain.DummyRepository.
+func (r *DummyRepository) Get(ctx context.Context, id domain.DummyID) (*domain.Dummy, error) {
+	row, err := r.queries(ctx).GetDummy(ctx, string(id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.NewDummyNotFoundError(id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get dummy: %w", err)
+	}
+	return &domain.Dummy{ID: domain.DummyID(row.ID), Name: row.Name, Description: row.Description}, nil
+}
+
+// List implements domain.DummyRepository.
+func (r *DummyRepository) List(ctx context.Context, limit, offset int) ([]*domain.Dummy, error) {
+	rows, err := r.queries(ctx).ListDummies(ctx, sqlc.ListDummiesParams{
+		PageLimit: int64(limit), PageOffset: int64(offset),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list dummies: %w", err)
+	}
+	dummies := make([]*domain.Dummy, 0, len(rows))
+	for _, row := range rows {
+		dummies = append(dummies, &domain.Dummy{
+			ID: domain.DummyID(row.ID), Name: row.Name, Description: row.Description,
+		})
+	}
+	return dummies, nil
+}
+
+// Count implements domain.DummyRepository.
+func (r *DummyRepository) Count(ctx context.Context) (int64, error) {
+	count, err := r.queries(ctx).CountDummies(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("count dummies: %w", err)
+	}
+	return count, nil
+}
+
+// Update implements domain.DummyRepository.
+func (r *DummyRepository) Update(ctx context.Context, dummy *domain.Dummy) error {
+	updated, err := r.queries(ctx).UpdateDummy(ctx, sqlc.UpdateDummyParams{
+		ID: string(dummy.ID), Name: dummy.Name, Description: dummy.Description,
+	})
+	if err != nil {
+		return fmt.Errorf("update dummy: %w", err)
+	}
+	if updated == 0 {
+		return domain.NewDummyNotFoundError(dummy.ID)
+	}
+	return nil
+}
+
+// Delete implements domain.DummyRepository.
+func (r *DummyRepository) Delete(ctx context.Context, id domain.DummyID) error {
+	if err := r.queries(ctx).DeleteDummy(ctx, string(id)); err != nil {
+		return fmt.Errorf("delete dummy: %w", err)
+	}
+	return nil
+}

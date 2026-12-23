@@ -1,0 +1,32 @@
+package api
+
+import (
+	"strconv"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+)
+
+// The Prometheus scrape endpoint (/metrics), for platforms that pull metrics.
+var (
+	requestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "http_requests_total", Help: "Total HTTP requests",
+	}, []string{"method", "route", "status"})
+	requestDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name: "http_request_duration_seconds", Help: "HTTP request latency (seconds)",
+	}, []string{"method", "route"})
+)
+
+// observeRequest counts a request under its route pattern, never its path, which would
+// create one series per id.
+func observeRequest(method, route string, status int, started time.Time) {
+	if isProbe(route) {
+		return
+	}
+	if route == "" {
+		route = "unmatched"
+	}
+	requestsTotal.WithLabelValues(method, route, strconv.Itoa(status)).Inc()
+	requestDuration.WithLabelValues(method, route).Observe(time.Since(started).Seconds())
+}

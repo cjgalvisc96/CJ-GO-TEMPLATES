@@ -1,0 +1,404 @@
+version: "3"
+
+vars:
+  # Pinned tools. `go run` builds each one once and caches it, so nothing needs installing.
+  GOLANGCI: "go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0"
+  DEADCODE: "go run golang.org/x/tools/cmd/deadcode@v0.54.0"
+  GOVULNCHECK: "go run golang.org/x/vuln/cmd/govulncheck@v1.11.0"
+  AIR: "go run github.com/air-verse/air@v1.68.0"
+{%- if db == 'postgres' %}
+  SQLC: "go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1"
+{%- endif %}
+{%- if migrations == 'goose' %}
+  GOOSE: "go run github.com/pressly/goose/v3/cmd/goose@v3.30.2"
+{%- endif %}
+  COVERAGE_MIN: "95"
+  CONTAINER: "{{ container }}"
+  COMPOSE: "{{ container }} compose"
+  HOST_API_PORT: '{% raw %}{{.HOST_API_PORT | default "8000"}}{% endraw %}'
+{%- if observability_engine == 'datadog' %}
+  # DD_SIMULATE=true swaps Datadog for a local fake intake, so no API key is needed.
+  DD_SIMULATE: '{% raw %}{{.DD_SIMULATE | default "false" | lower}}{% endraw %}'
+  OBS_COMPOSE: '{% raw %}{{if eq .DD_SIMULATE "true"}}env DD_API_KEY=simulated {{.COMPOSE}} -f observability/compose.yml -f observability/compose.simulate.yml{{else}}{{.COMPOSE}} -f observability/compose.yml{{end}}{% endraw %}'
+{%- else %}
+  OBS_COMPOSE: '{% raw %}{{.COMPOSE}} -f observability/compose.yml{% endraw %}'
+{%- endif %}
+{%- if migrations == 'atlas' %}
+  # The Community edition (Apache 2.0).
+  ATLAS_IMAGE: "docker.io/arigaio/atlas:latest-community"
+  # Expanded by the shell from .env when a task runs.
+  ATLAS_URL: "postgres://$DB_USER:$DB_PASSWORD@db:5432/$DB_NAME?sslmode=disable"
+{%- endif %}
+
+{% if container == 'podman' -%}
+env:
+  # The integration tests start their database through Podman's Docker-compatible socket
+  # (systemctl --user enable --now podman.socket).
+  DOCKER_HOST:
+    sh: echo "${DOCKER_HOST:-unix://${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock}"
+  TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED: "true"
+
+{% endif -%}
+dotenv: [".env"]
+
+silent: true
+
+tasks:
+  default:
+    desc: List available tasks
+    cmds:
+      - task --list-all
+
+  env:create:
+    desc: Download the Go modules and seed .env
+    preconditions:
+      - sh: command -v go
+        msg: "Go not found. Install: https://go.dev/doc/install"
+    cmds:
+      - go mod tidy
+      - "[ -f .env ] || cp .env.example .env"
+
+  run:
+    desc: Run the API on the host with hot reload (needs the database up — task {{ container }}:up)
+    cmds:
+      - "{% raw %}{{.AIR}}{% endraw %} -c .air.toml"
+
+  build:
+    desc: Build the binaries into ./bin
+    cmds:
+      - go build -trimpath -o bin/ ./cmd/...
+
+  # --- Quality gates -----------------------------------------------------------
+  check:linter:
+    desc: Lint and verify formatting (golangci-lint)
+    cmds:
+      - "{% raw %}{{.GOLANGCI}}{% endraw %} run --allow-serial-runners"
+
+  check:build:
+    desc: Compile every package, tests included, and verify that go.mod is tidy
+    cmds:
+      - go build -o /dev/null ./cmd/...
+      - go test -run '^$' ./... > /dev/null
+      - go mod tidy -diff
+
+  check:deadcode:
+    desc: Detect unreachable functions (deadcode)
+    cmds:
+      - |
+        found="$({% raw %}{{.DEADCODE}}{% endraw %} -test ./...)" || exit 1
+        [ -z "$found" ] || { echo "$found"; exit 1; }
+
+  check:architecture:
+    desc: Enforce the layer boundaries and that contexts only talk through contracts
+    cmds:
+      - go test ./tests/architecture/...
+{%- if db == 'postgres' %}
+
+  check:sqlc:
+    desc: Verify that the generated queries match queries.sql and the migrations (sqlc)
+    cmds:
+      - "{% raw %}{{.SQLC}}{% endraw %} diff"
+{%- endif %}
+
+  check:vulnerabilities:
+    desc: Look for known vulnerabilities in the code this service calls (govulncheck, needs network)
+    cmds:
+      - "{% raw %}{{.GOVULNCHECK}}{% endraw %} ./..."
+
+  check:all:
+    desc: Run every gate — lint, build, dead code, {{ 'generated SQL, ' if db == 'postgres' }}tests + coverage, architecture
+    cmds:
+      - task: check:linter
+      - task: check:build
+      - task: check:deadcode
+{%- if db == 'postgres' %}
+      - task: check:sqlc
+{%- endif %}
+      - task: test:coverage
+      - task: check:architecture
+
+  fix:linter:
+    desc: Auto-fix lint issues and format code (golangci-lint)
+    cmds:
+      - "{% raw %}{{.GOLANGCI}}{% endraw %} run --allow-serial-runners --fix"
+      - "{% raw %}{{.GOLANGCI}}{% endraw %} fmt"
+{%- if db == 'postgres' %}
+
+  sqlc:generate:
+    desc: Regenerate the Go code of every queries.sql (sqlc)
+    cmds:
+      - "{% raw %}{{.SQLC}}{% endraw %} generate"
+{%- endif %}
+
+  # --- Tests -------------------------------------------------------------------
+  test:unit:
+    desc: Run the unit tests (no container needed)
+    cmds:
+      - go test ./cmd/... ./internal/...
+
+  test:integration:
+    desc: Run the integration tests — repositories and the HTTP API on a throwaway {{ db_title }}
+    cmds:
+      - go test ./tests/integration/...
+
+  test:all:
+    desc: Run the entire test suite (unit + integration + architecture)
+    cmds:
+      - go test ./...
+
+  test:coverage:
+    desc: "Run unit + integration with coverage{% raw %} (at least {{.COVERAGE_MIN}} %){% endraw %} and, where cgo works, the race detector"
+    cmds:
+      - |
+        race=""; [ "$(go env CGO_ENABLED)" = 1 ] && race="-race"
+        go test $race -covermode=atomic -coverpkg=./internal/... -coverprofile=coverage.out ./internal/... ./tests/integration/...
+        # Generated queries and the OpenTelemetry wiring (it needs a collector) do not count.
+        grep -v -e '/infrastructure/sqlc/' -e '/core/telemetry/' coverage.out > coverage.tmp && mv coverage.tmp coverage.out
+        go tool cover -func=coverage.out | awk '
+          /^total:/ { total = $3 + 0; next }
+          $3 + 0 < 100 { print }
+          END { printf "Total coverage: %.1f%%\n", total; exit total < {% raw %}{{.COVERAGE_MIN}}{% endraw %} }' || {
+          echo "Coverage is below {% raw %}{{.COVERAGE_MIN}}{% endraw %} %"; exit 1
+        }
+
+  clean:cache:
+    desc: Remove the build output and the test cache
+    cmds:
+      - rm -rf bin site coverage.out
+      - go clean -testcache
+
+  # --- Local stack ({{ container }}) ---------------------------------------------------
+  {{ container }}:_check:
+    internal: true
+    preconditions:
+      - sh: command -v {% raw %}{{.CONTAINER}}{% endraw %}
+{%- if container == 'podman' %}
+        msg: "Podman not found. Install: https://podman.io/docs/installation"
+{%- else %}
+        msg: "Docker not found. Install: https://docs.docker.com/engine/install/"
+{%- endif %}
+    cmds:
+      - "[ -f .env ] || cp .env.example .env"
+
+  {{ container }}:up:
+    desc: "Build and start the local stack: {{ db_title }} and the API (hot reload)"
+    deps: [{{ container }}:_check]
+    cmds:
+      # Unless OBSERVABILITY_ENABLE=false the API exports telemetry, so its collector starts
+      # before it (the database goes first only to create the network they share).
+      - |
+        if [ "$(printf '%s' "$OBSERVABILITY_ENABLE" | tr '[:upper:]' '[:lower:]')" = "true" ]; then
+          {% raw %}{{.COMPOSE}}{% endraw %} up -d db
+          {% raw %}{{.OBS_COMPOSE}}{% endraw %} up -d
+{%- if observability_engine == 'datadog' %}
+          echo "Observability is on → {% raw %}{{if eq .DD_SIMULATE "true"}}simulated Datadog on http://localhost:${HOST_FAKEINTAKE_PORT:-8090} (task observability:check){{else}}telemetry goes to Datadog (${DD_SITE:-datadoghq.com}){{end}}{% endraw %}"
+{%- else %}
+          echo "Observability is on → Grafana http://localhost:${HOST_GRAFANA_PORT:-3000}"
+{%- endif %}
+        fi
+      - "{% raw %}{{.COMPOSE}}{% endraw %} up -d --build --wait db app"
+      - echo "API is up → http://localhost:{% raw %}{{.HOST_API_PORT}}{% endraw %}  (logs — task {{ container }}:logs)"
+
+  {{ container }}:down:
+    desc: Stop and remove the containers (keeps the database volume)
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} down"
+
+  {{ container }}:logs:
+    desc: Tail logs from all services
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} logs -f"
+
+  {{ container }}:shell:
+    desc: Open a shell in the running app container
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} exec app /bin/sh"
+
+  {{ container }}:smoke:
+    desc: Verify the running stack — /health 200 (database ok) and a dummies round-trip
+    cmds:
+      - |
+        set -e
+        base="http://localhost:{% raw %}{{.HOST_API_PORT}}{% endraw %}"
+        echo "GET /health";  curl -fsS "$base/health"; echo
+        echo "POST /api/v1/dummies"
+        curl -fsS -X POST "$base/api/v1/dummies" -H 'content-type: application/json' -d '{"name":"smoke"}'; echo
+        echo "GET /api/v1/dummies"; curl -fsS "$base/api/v1/dummies?limit=1"; echo
+        echo "Stack is healthy."
+
+  {{ container }}:prune:
+    desc: Remove ALL of this project's containers, images, volumes and networks
+    cmds:
+      - "{% raw %}{{.OBS_COMPOSE}}{% endraw %} down -v --remove-orphans 2>/dev/null || true"
+      - "{% raw %}{{.COMPOSE}}{% endraw %} down -v --remove-orphans --rmi local"
+{%- if migrations == 'goose' %}
+
+  # --- Migrations (goose) ------------------------------------------------------
+  # They run in the `migrate` container, next to the database.
+  goose:migrate:
+    desc: Apply pending migrations to the running database
+    deps: [{{ container }}:_check]
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} run --rm migrate"
+
+  goose:status:
+    desc: Show applied and pending migrations for the running database
+    deps: [{{ container }}:_check]
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} run --rm migrate go run -buildvcs=false ./cmd/migrate status"
+
+  goose:new:
+    desc: Create a new empty migration to write (NAME=add_something)
+    requires:
+      vars: [NAME]
+    cmds:
+      - "{% raw %}{{.GOOSE}} -dir migrations create {{.NAME}}{% endraw %} sql"
+      - echo "Edit the new file under migrations/, then run — task goose:migrate"
+
+  goose:downgrade:
+    desc: Undo the last applied migration
+    deps: [{{ container }}:_check]
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} run --rm migrate go run -buildvcs=false ./cmd/migrate down"
+{%- elif migrations == 'atlas' %}
+
+  # --- Migrations (Atlas) ------------------------------------------------------
+  atlas:migrate:
+    desc: Apply pending migrations to the running database
+    deps: [{{ container }}:_check]
+    cmds:
+      - |
+        {% raw %}{{.CONTAINER}}{% endraw %} run --rm --network {{ app_name }}-net -v "$PWD/migrations:/work:ro" -w /work {% raw %}{{.ATLAS_IMAGE}}{% endraw %} \
+          migrate apply --url "{% raw %}{{.ATLAS_URL}}{% endraw %}" --dir file://versions
+
+  atlas:status:
+    desc: Show applied and pending migrations for the running database
+    deps: [{{ container }}:_check]
+    cmds:
+      - |
+        {% raw %}{{.CONTAINER}}{% endraw %} run --rm --network {{ app_name }}-net -v "$PWD/migrations:/work:ro" -w /work {% raw %}{{.ATLAS_IMAGE}}{% endraw %} \
+          migrate status --url "{% raw %}{{.ATLAS_URL}}{% endraw %}" --dir file://versions
+
+  atlas:diff:
+    desc: Generate a migration from migrations/schema.sql (NAME=add_something)
+    deps: [{{ container }}:_check]
+    requires:
+      vars: [NAME]
+    cmds:
+      # Atlas compares schema.sql, the desired schema, with the migrations, using a throwaway
+      # database to compute the change.
+      - |
+        dev={{ app_name }}-atlas-dev
+        {% raw %}{{.CONTAINER}}{% endraw %} run -d --rm --name $dev -e POSTGRES_PASSWORD=dev docker.io/library/postgres:18-alpine > /dev/null
+        trap '{% raw %}{{.CONTAINER}}{% endraw %} rm -f $dev > /dev/null' EXIT
+        until {% raw %}{{.CONTAINER}}{% endraw %} exec $dev pg_isready -q -U postgres; do sleep 1; done
+        {% raw %}{{.CONTAINER}}{% endraw %} run --rm --network container:$dev --user "$(id -u):$(id -g)" \
+          -v "$PWD/migrations:/work" -w /work {% raw %}{{.ATLAS_IMAGE}}{% endraw %} \
+          migrate diff {% raw %}{{.NAME}}{% endraw %} --dir file://versions --to file://schema.sql \
+          --dev-url "postgres://postgres:dev@localhost:5432/postgres?sslmode=disable"
+      - echo "Review the new file under migrations/versions/ before committing."
+
+  atlas:new:
+    desc: Create a new empty versioned migration to hand-edit (NAME=add_something)
+    deps: [{{ container }}:_check]
+    requires:
+      vars: [NAME]
+    cmds:
+      - |
+        {% raw %}{{.CONTAINER}}{% endraw %} run --rm --user "$(id -u):$(id -g)" -v "$PWD/migrations:/work" -w /work {% raw %}{{.ATLAS_IMAGE}}{% endraw %} \
+          migrate new {% raw %}{{.NAME}}{% endraw %} --dir file://versions
+      - echo "Edit the new file under migrations/versions/, then run — task atlas:hash"
+
+  atlas:hash:
+    desc: Recompute migrations/versions/atlas.sum after editing migration files
+    deps: [{{ container }}:_check]
+    cmds:
+      - |
+        {% raw %}{{.CONTAINER}}{% endraw %} run --rm --user "$(id -u):$(id -g)" -v "$PWD/migrations:/work" -w /work {% raw %}{{.ATLAS_IMAGE}}{% endraw %} \
+          migrate hash --dir file://versions
+{%- elif migrations == 'init' %}
+
+  # --- Tables ------------------------------------------------------------------
+  db:init:
+    desc: Create the missing DynamoDB tables on the endpoint configured in .env
+    cmds:
+      - go run ./cmd/db-init
+{%- endif %}
+
+  # --- Observability -----------------------------------------------------------
+  observability:up:
+{%- if observability_engine == 'datadog' %}
+    desc: Start the OpenTelemetry Collector that forwards telemetry to Datadog (needs DD_API_KEY)
+{%- else %}
+    desc: Start the OpenTelemetry Collector, Tempo, {{ 'Loki, ' if observability == 'complete' }}Prometheus and Grafana (http://localhost:3000)
+{%- endif %}
+    deps: [{{ container }}:_check]
+    cmds:
+      - "{% raw %}{{.OBS_COMPOSE}}{% endraw %} up -d"
+{%- if observability_engine == 'datadog' %}
+      - echo "Collector is up → {% raw %}{{if eq .DD_SIMULATE "true"}}simulated Datadog on http://localhost:${HOST_FAKEINTAKE_PORT:-8090}{{else}}Datadog ${DD_SITE:-datadoghq.com}{{end}}{% endraw %}  (with OBSERVABILITY_ENABLE=true, task {{ container }}:up starts it too)"
+{%- else %}
+      - echo "Grafana → http://localhost:${HOST_GRAFANA_PORT:-3000}  (with OBSERVABILITY_ENABLE=true, task {{ container }}:up starts this stack too)"
+{%- endif %}
+
+  observability:down:
+    desc: Stop and remove the observability stack
+    cmds:
+      - "{% raw %}{{.OBS_COMPOSE}}{% endraw %} down -v"
+
+{%- if observability_engine == 'datadog' %}
+
+  observability:check:
+    desc: Send a request round-trip and show what the simulated Datadog received (needs DD_SIMULATE=true)
+    cmds:
+      - |
+        intake="http://localhost:${HOST_FAKEINTAKE_PORT:-8090}/fakeintake"
+        curl -fs "$intake/routestats" > /dev/null || {
+          echo "The simulated Datadog is not running. In .env keep OBSERVABILITY_ENABLE=true and DD_SIMULATE=true, then run — task {{ container }}:up"
+          exit 1
+        }
+        # Create, read and delete a dummy: that produces traces, metrics and log lines.
+        base="http://localhost:{% raw %}{{.HOST_API_PORT}}{% endraw %}/api/v1/dummies"
+        id=$(curl -fsS -X POST "$base" -H 'content-type: application/json' -d '{"name":"observability-check"}' | grep -o '"id": *"[^"]*"' | cut -d'"' -f4)
+        [ -n "$id" ] || {
+          echo "The API is not answering on $base — task {{ container }}:up"
+          exit 1
+        }
+        curl -fsS -o /dev/null "$base/$id"
+        curl -fsS -o /dev/null -X DELETE "$base/$id"
+        echo "Sent a create / read / delete round-trip; waiting for it to arrive (up to 90 s)…"
+        signals="Traces:/api/v0.2/traces Metrics:/api/v2/series{{ ' Logs:/api/v2/logs' if observability == 'complete' else '' }}"
+        for attempt in $(seq 1 18); do
+          stats=$(curl -fs "$intake/routestats"); report=""; missing=0
+          for pair in $signals; do
+            name=${pair%%:*}; route=${pair#*:}
+            count=$(printf '%s' "$stats" | grep -o "\"$route\":{[^}]*\"count\":[0-9]*" | grep -o '[0-9]*$' || true)
+            if [ -n "$count" ]; then
+              report="$report\nok       $name: $count payloads on $route"
+            else
+              report="$report\nMISSING  $name: nothing on $route"; missing=1
+            fi
+          done
+          [ "$missing" = 0 ] && break
+          sleep 5
+        done
+        printf '%b\n' "${report#\\n}"
+        if [ "$missing" = 1 ]; then
+          echo "Not everything arrived. Check the collector — {{ container }} logs {{ app_name }}-otel-collector"
+          exit 1
+        fi
+        echo "Everything Datadog needs is arriving. Payloads — $intake/payloads?endpoint=<route>"
+{%- endif %}
+
+  # --- Documentation -----------------------------------------------------------
+  docs:serve:
+    desc: Serve the documentation site on http://127.0.0.1:8001
+    deps: [{{ container }}:_check]
+    cmds:
+      - "{% raw %}{{.CONTAINER}}{% endraw %} run --rm -it -p 127.0.0.1:8001:8000 -v \"$PWD:/docs:ro\" docker.io/squidfunk/mkdocs-material:9"
+
+  docs:build:
+    desc: Build the documentation site into ./site (fails on broken links)
+    deps: [{{ container }}:_check]
+    cmds:
+      - "{% raw %}{{.CONTAINER}}{% endraw %} run --rm --user \"$(id -u):$(id -g)\" -v \"$PWD:/docs\" docker.io/squidfunk/mkdocs-material:9 build --strict"

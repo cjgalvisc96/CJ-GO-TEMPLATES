@@ -1,0 +1,294 @@
+package integration_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
+{%- if framework == 'fiber' %}
+	"github.com/gofiber/fiber/v3/middleware/adaptor"
+{%- endif %}
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"{{ module_path }}/internal/contexts/dummy"
+	"{{ module_path }}/internal/core/container"
+	"{{ module_path }}/internal/presentation/api"
+)
+
+const dummies = "/api/v1/dummies"
+
+type object = map[string]any
+
+// client sends real HTTP requests and checks every response against the OpenAPI document.
+type client struct {
+	server *httptest.Server
+	spec   routers.Router
+}
+
+func newClient(t *testing.T, app *container.Container) client {
+	t.Helper()
+{%- if framework == 'fiber' %}
+	server := httptest.NewServer(adaptor.FiberApp(api.NewRouter(app)))
+{%- else %}
+	server := httptest.NewServer(api.NewRouter(app))
+{%- endif %}
+	t.Cleanup(server.Close)
+
+	document, err := openapi3.NewLoader().LoadFromFile("../../internal/presentation/api/openapi.yaml")
+	require.NoError(t, err)
+	require.NoError(t, document.Validate(t.Context()))
+	spec, err := gorillamux.NewRouter(document)
+	require.NoError(t, err)
+	return client{server: server, spec: spec}
+}
+
+type reply struct {
+	request *http.Request
+	status  int
+	header  http.Header
+	body    string
+}
+
+// send returns the raw reply; it does not look at the OpenAPI document.
+func (c client) send(t *testing.T, method, path, body string) reply {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), method, c.server.URL+path, strings.NewReader(body))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Origin", "http://localhost:3000")
+	response, err := c.server.Client().Do(request)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, response.Body.Close()) }()
+	content, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	return reply{request: request, status: response.StatusCode, header: response.Header, body: string(content)}
+}
+
+func (c client) do(t *testing.T, method, path, body string) (int, object) {
+	t.Helper()
+	got := c.send(t, method, path, body)
+
+	route, pathParams, err := c.spec.FindRoute(got.request)
+	require.NoError(t, err, "%s %s is not in openapi.yaml", method, path)
+	require.NoError(t, openapi3filter.ValidateResponse(t.Context(), &openapi3filter.ResponseValidationInput{
+		RequestValidationInput: &openapi3filter.RequestValidationInput{
+			Request: got.request, Route: route, PathParams: pathParams,
+		},
+		Status: got.status,
+		Header: got.header,
+		Body:   io.NopCloser(strings.NewReader(got.body)),
+	}))
+
+	var decoded object
+	if got.body != "" {
+		require.NoError(t, json.Unmarshal([]byte(got.body), &decoded))
+	}
+	return got.status, decoded
+}
+
+func TestHealthAndRoot(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, newApp(t))
+
+	status, health := c.do(t, http.MethodGet, "/health", "")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, object{"status": "ok", "checks": object{"database": "ok"{{ '}}' }}, health)
+
+	status, root := c.do(t, http.MethodGet, "/", "")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "{{ app_name }}", root["service"])
+}
+
+func TestAnOutageIsReportedWithoutDetails(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, wire(t, unreachableDatabase(newDatabaseConfig(t))))
+
+	status, health := c.do(t, http.MethodGet, "/health", "")
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, object{"status": "degraded", "checks": object{"database": "unavailable"{{ '}}' }}, health)
+{%- if db != 'mongo' %}
+
+	status, failure := c.do(t, http.MethodGet, dummies, "")
+	assert.Equal(t, http.StatusInternalServerError, status)
+	assert.Equal(t, object{"error": "InternalError", "detail": "internal server error"}, failure)
+{%- endif %}
+}
+
+func TestAPanicBecomesAnInternalError(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, &container.Container{Dummy: &dummy.Module{{ '{}}' }}) // no use case is wired
+
+	status, failure := c.do(t, http.MethodGet, dummies, "")
+	assert.Equal(t, http.StatusInternalServerError, status)
+	assert.Equal(t, "InternalError", failure["error"])
+}
+
+func TestDummyRoundTrip(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, newApp(t))
+
+	status, created := c.do(t, http.MethodPost, dummies, `{"name":"Widget","description":"A thing"}`)
+	require.Equal(t, http.StatusCreated, status)
+	assert.Equal(t, "Widget", created["name"])
+	id, ok := created["id"].(string)
+	require.True(t, ok)
+
+	status, found := c.do(t, http.MethodGet, dummies+"/"+id, "")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, created, found)
+
+	status, updated := c.do(t, http.MethodPatch, dummies+"/"+id, `{"name":"Gadget"}`)
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, object{"id": id, "name": "Gadget", "description": "A thing"}, updated)
+
+	status, _ = c.do(t, http.MethodDelete, dummies+"/"+id, "")
+	assert.Equal(t, http.StatusNoContent, status)
+	status, _ = c.do(t, http.MethodGet, dummies+"/"+id, "")
+	assert.Equal(t, http.StatusNotFound, status)
+}
+
+func TestListingIsPaginated(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, newApp(t))
+
+	_, empty := c.do(t, http.MethodGet, dummies, "")
+	assert.Equal(t, []any{}, empty["items"], "an empty page is [], not null")
+
+	for _, name := range []string{"A", "B", "C"} {
+		c.do(t, http.MethodPost, dummies, `{"name":"`+name+`"}`)
+	}
+	_, page := c.do(t, http.MethodGet, dummies+"?limit=2&offset=1", "")
+	assert.Len(t, page["items"], 2)
+	assert.InDelta(t, 3, page["total"], 0)
+}
+
+func TestErrorsBecomeHTTPErrors(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, newApp(t))
+	missing := dummies + "/dummy-" + uuid.NewString()
+
+	for _, test := range []struct {
+		method, path, body string
+		status             int
+		code               string
+	}{
+		{http.MethodGet, missing, "", http.StatusNotFound, "DummyNotFound"},
+		{http.MethodPatch, missing, `{"name":"x"}`, http.StatusNotFound, "DummyNotFound"},
+		{http.MethodDelete, missing, "", http.StatusNotFound, "DummyNotFound"},
+		{http.MethodGet, dummies + "/not-an-id", "", http.StatusUnprocessableEntity, "InvalidID"},
+		{http.MethodPost, dummies, `{"name":"   "}`, http.StatusUnprocessableEntity, "EmptyDummyName"},
+		{http.MethodPost, dummies, `{}`, http.StatusUnprocessableEntity, "ValidationError"},
+		{http.MethodPost, dummies, `{"name":`, http.StatusBadRequest, "MalformedJSON"},
+		{http.MethodPatch, missing, `{"name":""}`, http.StatusUnprocessableEntity, "ValidationError"},
+		{http.MethodGet, dummies + "?limit=0", "", http.StatusUnprocessableEntity, "ValidationError"},
+	} {
+		status, body := c.do(t, test.method, test.path, test.body)
+		assert.Equal(t, test.status, status, "%s %s %s", test.method, test.path, test.body)
+		assert.Equal(t, test.code, body["error"], "%s %s %s", test.method, test.path, test.body)
+	}
+}
+
+func TestUnknownRoutesAnswerWithTheSameErrorFormat(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, newApp(t))
+
+	got := c.send(t, http.MethodGet, "/nowhere", "")
+	assert.Equal(t, http.StatusNotFound, got.status)
+	assert.JSONEq(t, `{"error":"Not Found","detail":"Not Found"}`, got.body)
+
+	got = c.send(t, http.MethodPut, dummies, "{}")
+	assert.Equal(t, http.StatusMethodNotAllowed, got.status)
+	assert.JSONEq(t, `{"error":"Method Not Allowed","detail":"Method Not Allowed"}`, got.body)
+}
+
+func TestDocumentationAndCORS(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, newApp(t))
+
+	got := c.send(t, http.MethodGet, "/docs", "")
+	assert.Contains(t, got.header.Get("Content-Type"), "text/html")
+	assert.Contains(t, got.body, "/openapi.yaml")
+	assert.Equal(t, "*", got.header.Get("Access-Control-Allow-Origin"))
+
+	got = c.send(t, http.MethodGet, "/openapi.yaml", "")
+	assert.Equal(t, http.StatusOK, got.status)
+	assert.Contains(t, got.body, "openapi: 3")
+}
+{% if observability == 'complete' %}
+func TestMetricsCountRequestsByRoute(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, newApp(t))
+	c.do(t, http.MethodGet, "/health", "")
+	c.do(t, http.MethodGet, dummies+"/dummy-"+uuid.NewString(), "")
+	c.send(t, http.MethodGet, "/nowhere", "")
+
+	metrics := c.send(t, http.MethodGet, "/metrics", "").body
+	route := dummies + "/{{ '{id}' if framework == 'chi' else ':id' }}"
+	assert.Contains(t, metrics, `http_requests_total{method="GET",route="`+route+`",status="404"}`)
+	assert.Contains(t, metrics, `http_request_duration_seconds_count{method="GET",route="`+route+`"}`)
+	assert.Contains(t, metrics, `http_requests_total{method="GET",route="unmatched",status="404"}`)
+	assert.NotContains(t, metrics, `route="/health"`)
+}
+{% endif %}
+func TestServeStopsGracefullyAndLimitsBodies(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := listener.Addr().String()
+	require.NoError(t, listener.Close())
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	served := make(chan error, 1)
+	go func() { served <- api.Serve(ctx, addr, api.NewRouter(app)) }()
+
+	post := func(body string) (int, error) {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+dummies, strings.NewReader(body))
+		if err != nil {
+			return 0, err
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			return 0, err
+		}
+		return response.StatusCode, response.Body.Close()
+	}
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		status, err := post(`{"name":"Widget"}`)
+		require.NoError(collect, err)
+		assert.Equal(collect, http.StatusCreated, status)
+	}, 5*time.Second, 20*time.Millisecond)
+
+	status, err := post(`{"name":"` + strings.Repeat("x", 2<<20) + `"}`)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, status)
+
+	stop()
+	require.NoError(t, <-served)
+}
+
+func TestServeReportsAnUnusableAddress(t *testing.T) {
+	t.Parallel()
+	app := wire(t, unreachableDatabase(newDatabaseConfig(t)))
+	require.Error(t, api.Serve(t.Context(), "256.0.0.1:0", api.NewRouter(app)))
+}
+
+func timeout(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}

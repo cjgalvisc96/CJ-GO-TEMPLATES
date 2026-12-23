@@ -1,0 +1,14 @@
+package domain
+
+import "{{ module_path }}/internal/contexts/shared/domain"
+
+// DummyCreated is raised when a dummy comes into existence.
+type DummyCreated struct {
+	domain.EventMetadata
+
+	DummyID   DummyID
+	DummyName string
+}
+
+// EventName implements the shared Event interface.
+func (DummyCreated) EventName() string { return "DummyCreated" }

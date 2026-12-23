@@ -1,0 +1,89 @@
+{%- set complete = observability == 'complete' -%}
+// Package telemetry exports traces{{ ', metrics and logs' if complete else ' and metrics' }} over OTLP (OpenTelemetry).
+package telemetry
+
+import (
+	"context"
+	"errors"
+	"fmt"
+{%- if complete %}
+	"log/slog"
+
+	"go.opentelemetry.io/contrib/bridges/otelslog"
+	"go.opentelemetry.io/contrib/instrumentation/runtime"
+	"go.opentelemetry.io/contrib/processors/minsev"
+{%- else %}
+{% endif %}
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+{%- if complete %}
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
+{%- endif %}
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+	"go.opentelemetry.io/otel/propagation"
+{%- if complete %}
+	"go.opentelemetry.io/otel/sdk/log"
+{%- endif %}
+	"go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/resource"
+	"go.opentelemetry.io/otel/sdk/trace"
+
+	"{{ module_path }}/internal/core/config"
+)
+
+// Configure installs the global providers; call the returned function to flush them on exit.
+// With OBSERVABILITY_ENABLE=false it does nothing and the instrumentation stays inert.
+func Configure(ctx context.Context, cfg config.Config) (shutdown func(context.Context) error, err error) {
+	if !cfg.ObservabilityEnable {
+		return func(context.Context) error { return nil }, nil
+	}
+	res, err := resource.Merge(resource.Default(), resource.NewSchemaless(
+		attribute.String("service.name", cfg.AppName),
+		attribute.String("deployment.environment", string(cfg.Owner)),
+	))
+	if err != nil {
+		return nil, fmt.Errorf("describe the service: %w", err)
+	}
+
+	spans, err := otlptracegrpc.New(ctx, otlptracegrpc.WithEndpointURL(cfg.OTLPEndpoint))
+	if err != nil {
+		return nil, fmt.Errorf("create the trace exporter: %w", err)
+	}
+	tracers := trace.NewTracerProvider(trace.WithResource(res), trace.WithBatcher(spans))
+	otel.SetTracerProvider(tracers)
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{}, propagation.Baggage{},
+	))
+
+	measurements, err := otlpmetricgrpc.New(ctx, otlpmetricgrpc.WithEndpointURL(cfg.OTLPEndpoint))
+	if err != nil {
+		return nil, fmt.Errorf("create the metric exporter: %w", err)
+	}
+	meters := metric.NewMeterProvider(
+		metric.WithResource(res), metric.WithReader(metric.NewPeriodicReader(measurements)),
+	)
+	otel.SetMeterProvider(meters)
+{%- if complete %}
+	if err := runtime.Start(); err != nil {
+		return nil, fmt.Errorf("measure the Go runtime: %w", err)
+	}
+
+	// Logs: what the app logs at INFO and above is also exported, tagged with its trace.
+	records, err := otlploggrpc.New(ctx, otlploggrpc.WithEndpointURL(cfg.OTLPEndpoint))
+	if err != nil {
+		return nil, fmt.Errorf("create the log exporter: %w", err)
+	}
+	loggers := log.NewLoggerProvider(log.WithResource(res), log.WithProcessor(
+		minsev.NewLogProcessor(log.NewBatchProcessor(records), minsev.SeverityInfo),
+	))
+	slog.SetDefault(slog.New(slog.NewMultiHandler(
+		slog.Default().Handler(),
+		otelslog.NewHandler(cfg.AppName, otelslog.WithLoggerProvider(loggers)),
+	)))
+{%- endif %}
+
+	return func(ctx context.Context) error {
+		return errors.Join(tracers.Shutdown(ctx), meters.Shutdown(ctx){{ ', loggers.Shutdown(ctx)' if complete }})
+	}, nil
+}

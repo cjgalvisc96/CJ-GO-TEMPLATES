@@ -1,0 +1,74 @@
+package api
+
+import (
+	"bytes"
+	"net/http"
+
+	"github.com/gofiber/fiber/v3"
+
+	"{{ module_path }}/internal/contexts/dummy"
+)
+
+type dummyHandlers struct {
+	dummies *dummy.Module
+}
+
+func registerDummyRoutes(routes fiber.Router, module *dummy.Module) {
+	h := dummyHandlers{dummies: module}
+	routes.Post("", h.create)
+	routes.Get("", h.list)
+	routes.Get("/:id", h.get)
+	routes.Patch("/:id", h.update)
+	routes.Delete("/:id", h.delete)
+}
+
+func (h dummyHandlers) create(c fiber.Ctx) error {
+	payload, err := decode[createDummyRequest](bytes.NewReader(c.Body()))
+	if err != nil {
+		return err
+	}
+	output, err := h.dummies.CreateDummy.Execute(c.Context(), payload.toInput())
+	if err != nil {
+		return err
+	}
+	return c.Status(http.StatusCreated).JSON(newDummyResponse(output))
+}
+
+func (h dummyHandlers) list(c fiber.Ctx) error {
+	limit, offset, err := parsePage(c.Query("limit"), c.Query("offset"))
+	if err != nil {
+		return err
+	}
+	page, err := h.dummies.ListDummies.Execute(c.Context(), limit, offset)
+	if err != nil {
+		return err
+	}
+	return c.JSON(newPageResponse(page, newDummyResponse))
+}
+
+func (h dummyHandlers) get(c fiber.Ctx) error {
+	output, err := h.dummies.GetDummy.Execute(c.Context(), c.Params("id"))
+	if err != nil {
+		return err
+	}
+	return c.JSON(newDummyResponse(output))
+}
+
+func (h dummyHandlers) update(c fiber.Ctx) error {
+	payload, err := decode[updateDummyRequest](bytes.NewReader(c.Body()))
+	if err != nil {
+		return err
+	}
+	output, err := h.dummies.UpdateDummy.Execute(c.Context(), c.Params("id"), payload.toInput())
+	if err != nil {
+		return err
+	}
+	return c.JSON(newDummyResponse(output))
+}
+
+func (h dummyHandlers) delete(c fiber.Ctx) error {
+	if err := h.dummies.DeleteDummy.Execute(c.Context(), c.Params("id")); err != nil {
+		return err
+	}
+	return c.SendStatus(http.StatusNoContent)
+}

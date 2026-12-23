@@ -1,0 +1,44 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"{{ module_path }}/internal/contexts/shared/domain"
+)
+
+func TestToErrorResponse(t *testing.T) {
+	for name, test := range map[string]struct {
+		err    error
+		status int
+		body   ErrorResponse
+	}{
+		"not found": {
+			fmt.Errorf("wrapped: %w", domain.NewNotFoundError("Dummy", "1")),
+			http.StatusNotFound, ErrorResponse{"DummyNotFound", "Dummy not found: 1"},
+		},
+		"conflict": {domain.NewConflictError("Taken", "taken"), http.StatusConflict, ErrorResponse{"Taken", "taken"}},
+		"invalid":  {domain.NewInvalidError("Bad", "bad"), http.StatusUnprocessableEntity, ErrorResponse{"Bad", "bad"}},
+		"other domain error": {
+			&domain.Error{Code: "Other", Message: "other"}, http.StatusBadRequest, ErrorResponse{"Other", "other"},
+		},
+		"HTTP error": {
+			newStatusError(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed,
+			ErrorResponse{"Method Not Allowed", "Method Not Allowed"},
+		},
+		"anything else reveals nothing": {
+			errors.New("password=secret"), http.StatusInternalServerError,
+			ErrorResponse{"InternalError", "internal server error"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			status, body := toErrorResponse(t.Context(), test.err)
+			assert.Equal(t, test.status, status)
+			assert.Equal(t, test.body, body)
+		})
+	}
+}

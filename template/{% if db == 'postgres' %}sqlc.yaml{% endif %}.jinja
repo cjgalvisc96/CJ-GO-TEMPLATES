@@ -1,0 +1,13 @@
+# sqlc turns each context's queries.sql into type-safe Go, checked against the migrations.
+# Regenerate with `task sqlc:generate`; add one entry per bounded context.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: {{ 'migrations' if migrations == 'goose' else 'migrations/versions' }}
+    queries: internal/contexts/dummy/infrastructure/queries.sql
+    gen:
+      go:
+        package: sqlc
+        out: internal/contexts/dummy/infrastructure/sqlc
+        sql_package: pgx/v5
+        omit_unused_structs: true

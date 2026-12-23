@@ -1,0 +1,59 @@
+// Package integration_test runs the repositories and the HTTP API against a real {{ db_title }}.
+//
+// The tests start a throwaway {{ db_title }} container. Set TEST_DATABASE_URL to use a running
+// one instead, e.g. a CI service.
+package integration_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+
+	"{{ module_path }}/internal/core/config"
+	"{{ module_path }}/internal/core/container"
+)
+
+var databaseURL = os.Getenv("TEST_DATABASE_URL")
+
+func TestMain(m *testing.M) {
+	os.Exit(run(m))
+}
+
+func run(m *testing.M) int {
+	if databaseURL == "" {
+		ctx := context.Background()
+		database, err := startDatabase(ctx)
+		defer func() { _ = testcontainers.TerminateContainer(database) }()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "cannot start {{ db_title }} (is {{ container | capitalize }} running?):", err)
+			return 1
+		}
+		databaseURL, err = database.PortEndpoint(ctx, databasePort, databaseScheme)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	}
+	return m.Run()
+}
+
+// newApp wires the application on a database of its own, so tests can run in parallel.
+func newApp(t *testing.T) *container.Container {
+	t.Helper()
+	app := wire(t, newDatabaseConfig(t))
+	prepareDatabase(t, app)
+	return app
+}
+
+func wire(t *testing.T, cfg config.Config) *container.Container {
+	t.Helper()
+	app, err := container.New(t.Context(), cfg)
+	require.NoError(t, err)
+	// t.Context is already cancelled when cleanups run.
+	t.Cleanup(func() { require.NoError(t, app.Close(context.WithoutCancel(t.Context()))) })
+	return app
+}

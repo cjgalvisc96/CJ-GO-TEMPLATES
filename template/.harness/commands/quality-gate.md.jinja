@@ -1,0 +1,36 @@
+# Command: quality-gate
+
+Run the full pre-merge gate. This mirrors CI and must pass before any change is merged.
+
+## Run
+
+```bash
+task check:all
+```
+
+## What it checks
+
+| Step | Checks |
+|------|--------|
+| `task check:linter` | golangci-lint: lint, import order, format |
+| `task check:build` | everything compiles, tests included, and `go.mod` is tidy |
+| `task check:deadcode` | no unreachable functions |
+{%- if db == 'postgres' %}
+| `task check:sqlc` | the generated queries match `queries.sql` and the migrations |
+{%- endif %}
+| `task test:coverage` | the test suite with the race detector, and the 95 % coverage gate |
+| `task check:architecture` | layered dependency direction, context isolation, presentation purity |
+
+The integration tests need {{ container | capitalize }} running.
+
+## If it fails
+
+- **Lint/dead code** → fix the code; do not relax `.golangci.yml` or add `//nolint` to pass.
+{%- if db == 'postgres' %}
+- **sqlc** → run `task sqlc:generate`; never edit the generated code.
+{%- endif %}
+- **Architecture** → the violation is a real boundary break. Fix the imports/structure rather
+  than the rule.
+- **Coverage** → add the missing tests; do not lower the threshold.
+
+Do not merge on a red gate.

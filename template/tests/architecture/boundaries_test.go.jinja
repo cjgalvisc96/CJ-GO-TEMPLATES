@@ -1,0 +1,156 @@
+// Package architecture_test enforces the layer boundaries. The rules apply to whatever
+// contexts exist: adding one needs no change here.
+package architecture_test
+
+import (
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	module = "{{ module_path }}"
+	shared = "internal/contexts/shared"
+)
+
+// The web framework and its ecosystem: presentation only.
+var webFrameworks = []string{
+	"github.com/gin-gonic/", "github.com/gin-contrib/", "github.com/labstack/",
+	"github.com/go-chi/", "github.com/gofiber/", "net/http",
+}
+
+// The few third-party packages the inner layers may use.
+var allowedInDomain = []string{"github.com/google/uuid"}
+
+// violation says why a package (a directory relative to the module) may not import target,
+// or returns "".
+func violation(pkg, target string) string {
+	local, isLocal := strings.CutPrefix(target, module+"/")
+	external := !isLocal && isThirdParty(target)
+	layer := ""
+
+	if rest, inContext := strings.CutPrefix(pkg, "internal/contexts/"); inContext {
+		context, layerPath, _ := strings.Cut(rest, "/")
+		layer, _, _ = strings.Cut(layerPath, "/")
+		own := "internal/contexts/" + context
+
+		switch {
+		case isLocal && !within(local, own) && !within(local, shared):
+			return "a context may only import itself and the shared kernel"
+		case layer == "domain" && isLocal && path.Base(local) != "domain":
+			return "domain may only import domain"
+		case layer == "domain" && external && !slices.Contains(allowedInDomain, target):
+			return "domain is free of frameworks and drivers"
+		case layer == "application" && isLocal && strings.Contains(local, "/infrastructure"):
+			return "application depends on ports, not on infrastructure"
+		case layer == "application" && external:
+			return "application is free of frameworks and drivers"
+		case layer == "contracts" && (isLocal || external):
+			return "contracts are plain data and interfaces"
+		}
+	}
+	if within(pkg, "internal/presentation") {
+		if isLocal && strings.Contains(local, "/infrastructure") {
+			return "presentation calls use cases, not infrastructure"
+		}
+		return ""
+	}
+	if within(pkg, "internal") && hasAnyPrefix(target, webFrameworks) {
+		return "only presentation knows the web framework"
+	}
+	if within(pkg, "internal") && within(local, "internal/presentation") {
+		return "nothing depends on presentation"
+	}
+	return ""
+}
+
+// isThirdParty relies on the first element of a module path having a dot, unlike the
+// standard library's.
+func isThirdParty(target string) bool {
+	first, _, _ := strings.Cut(target, "/")
+	return strings.Contains(first, ".")
+}
+
+func within(pkg, parent string) bool {
+	return pkg == parent || strings.HasPrefix(pkg, parent+"/")
+}
+
+func hasAnyPrefix(target string, prefixes []string) bool {
+	return slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(target, prefix) })
+}
+
+func TestBoundaries(t *testing.T) {
+	root := os.DirFS(filepath.Join("..", ".."))
+	checked := 0
+	err := fs.WalkDir(root, "internal", func(file string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || path.Ext(file) != ".go" || strings.HasSuffix(file, "_test.go") {
+			return err
+		}
+		source, err := fs.ReadFile(root, file)
+		if err != nil {
+			return err
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, source, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		checked++
+		for _, spec := range parsed.Imports {
+			target, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				return err
+			}
+			if reason := violation(path.Dir(file), target); reason != "" {
+				t.Errorf("%s imports %s: %s", file, target, reason)
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.NotZero(t, checked)
+}
+
+// The rules themselves are tested: a rule that never fires protects nothing.
+func TestViolations(t *testing.T) {
+	const orders = "internal/contexts/orders"
+	for _, test := range []struct {
+		pkg, target string
+		allowed     bool
+	}{
+		{orders + "/domain", module + "/" + shared + "/domain", true},
+		{orders + "/domain", "github.com/google/uuid", true},
+		{orders + "/domain", module + "/" + orders + "/application", false},
+		{orders + "/domain", "github.com/jackc/pgx/v5", false},
+		{orders + "/application", module + "/" + orders + "/domain", true},
+		{orders + "/application", module + "/" + shared + "/contracts", true},
+		{orders + "/application", module + "/" + orders + "/infrastructure", false},
+		{orders + "/application", "github.com/jackc/pgx/v5", false},
+		{orders + "/infrastructure", module + "/" + orders + "/infrastructure/sqlc", true},
+		{orders + "/infrastructure", "github.com/jackc/pgx/v5", true},
+		{orders + "/infrastructure", "github.com/gin-gonic/gin", false},
+		{orders, module + "/" + orders + "/infrastructure", true},
+		{orders, module + "/internal/contexts/dummy/application", false},
+		{orders, module + "/internal/core/config", false},
+		{shared + "/domain", module + "/" + orders + "/domain", false},
+		{shared + "/contracts", module + "/" + shared + "/domain", false},
+		{"internal/core/container", module + "/" + orders, true},
+		{"internal/core/config", "net/http", false},
+		{"internal/core/container", module + "/internal/presentation/api", false},
+		{"internal/presentation/api", module + "/" + orders + "/application", true},
+		{"internal/presentation/api", "github.com/gin-gonic/gin", true},
+		{"internal/presentation/api", module + "/" + orders + "/infrastructure", false},
+	} {
+		reason := violation(test.pkg, test.target)
+		assert.Equal(t, test.allowed, reason == "", "%s -> %s: %s", test.pkg, test.target, reason)
+	}
+}

@@ -1,0 +1,81 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"{{ module_path }}/internal/contexts/dummy"
+)
+
+type dummyHandlers struct {
+	dummies *dummy.Module
+}
+
+func dummyRoutes(module *dummy.Module) func(chi.Router) {
+	h := dummyHandlers{dummies: module}
+	return func(routes chi.Router) {
+		routes.Post("/", handle(h.create))
+		routes.Get("/", handle(h.list))
+		routes.Get("/{id}", handle(h.get))
+		routes.Patch("/{id}", handle(h.update))
+		routes.Delete("/{id}", handle(h.delete))
+	}
+}
+
+func (h dummyHandlers) create(w http.ResponseWriter, r *http.Request) error {
+	payload, err := decode[createDummyRequest](r.Body)
+	if err != nil {
+		return err
+	}
+	output, err := h.dummies.CreateDummy.Execute(r.Context(), payload.toInput())
+	if err != nil {
+		return err
+	}
+	writeJSON(w, r, http.StatusCreated, newDummyResponse(output))
+	return nil
+}
+
+func (h dummyHandlers) list(w http.ResponseWriter, r *http.Request) error {
+	query := r.URL.Query()
+	limit, offset, err := parsePage(query.Get("limit"), query.Get("offset"))
+	if err != nil {
+		return err
+	}
+	page, err := h.dummies.ListDummies.Execute(r.Context(), limit, offset)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, r, http.StatusOK, newPageResponse(page, newDummyResponse))
+	return nil
+}
+
+func (h dummyHandlers) get(w http.ResponseWriter, r *http.Request) error {
+	output, err := h.dummies.GetDummy.Execute(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, r, http.StatusOK, newDummyResponse(output))
+	return nil
+}
+
+func (h dummyHandlers) update(w http.ResponseWriter, r *http.Request) error {
+	payload, err := decode[updateDummyRequest](r.Body)
+	if err != nil {
+		return err
+	}
+	output, err := h.dummies.UpdateDummy.Execute(r.Context(), chi.URLParam(r, "id"), payload.toInput())
+	if err != nil {
+		return err
+	}
+	writeJSON(w, r, http.StatusOK, newDummyResponse(output))
+	return nil
+}
+
+func (h dummyHandlers) delete(w http.ResponseWriter, r *http.Request) error {
+	if err := h.dummies.DeleteDummy.Execute(r.Context(), chi.URLParam(r, "id")); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}

@@ -1,0 +1,54 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"{{ module_path }}/internal/contexts/shared/domain"
+)
+
+// ErrorResponse is the body of every error the API answers with.
+type ErrorResponse struct {
+	Error  string `json:"error"`
+	Detail string `json:"detail"`
+}
+
+// httpError is an error of the HTTP layer itself, such as a malformed request.
+type httpError struct {
+	status       int
+	code, detail string
+}
+
+func (e *httpError) Error() string { return e.detail }
+
+func newStatusError(status int) *httpError {
+	return &httpError{status: status, code: http.StatusText(status), detail: http.StatusText(status)}
+}
+
+// toErrorResponse is the one place that maps errors to HTTP. Anything unexpected is logged
+// and answered with a 500 that reveals nothing.
+func toErrorResponse(ctx context.Context, err error) (int, ErrorResponse) {
+	if requestError, ok := errors.AsType[*httpError](err); ok {
+		return requestError.status, ErrorResponse{requestError.code, requestError.detail}
+	}
+	if domainError, ok := errors.AsType[*domain.Error](err); ok {
+		return statusOf(domainError.Kind), ErrorResponse{domainError.Code, domainError.Message}
+	}
+	slog.ErrorContext(ctx, "request.failed", "error", err)
+	return http.StatusInternalServerError, ErrorResponse{"InternalError", "internal server error"}
+}
+
+func statusOf(kind domain.ErrorKind) int {
+	switch kind {
+	case domain.KindInvalid:
+		return http.StatusUnprocessableEntity
+	case domain.KindNotFound:
+		return http.StatusNotFound
+	case domain.KindConflict:
+		return http.StatusConflict
+	default:
+		return http.StatusBadRequest
+	}
+}

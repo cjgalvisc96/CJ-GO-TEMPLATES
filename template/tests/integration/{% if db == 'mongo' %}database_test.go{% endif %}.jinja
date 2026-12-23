@@ -1,0 +1,73 @@
+package integration_test
+
+import (
+	"context"
+	"net/url"
+	"strconv"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"{{ module_path }}/internal/contexts/shared/infrastructure"
+	"{{ module_path }}/internal/core/config"
+	"{{ module_path }}/internal/core/container"
+)
+
+const (
+	databasePort   = "27017/tcp"
+	databaseScheme = "mongodb"
+	testUser       = "test"
+	testPassword   = "test"
+)
+
+func startDatabase(ctx context.Context) (*testcontainers.DockerContainer, error) {
+	return testcontainers.Run(
+		ctx, "docker.io/library/mongo:8",
+		testcontainers.WithExposedPorts(databasePort),
+		testcontainers.WithEnv(map[string]string{
+			"MONGO_INITDB_ROOT_USERNAME": testUser, "MONGO_INITDB_ROOT_PASSWORD": testPassword,
+		}),
+		// The image starts MongoDB twice: the first time only to create the user.
+		testcontainers.WithWaitStrategy(wait.ForAll(
+			wait.ForLog("Waiting for connections").WithOccurrence(2),
+			wait.ForListeningPort(databasePort),
+		)),
+	)
+}
+
+// newDatabaseConfig names a database for one test and returns the settings to reach it.
+func newDatabaseConfig(t *testing.T) config.Config {
+	t.Helper()
+	server, err := url.Parse(databaseURL)
+	require.NoError(t, err)
+	port, err := strconv.Atoi(server.Port())
+	require.NoError(t, err)
+	return config.Config{
+		AppName: "{{ app_name }}", CORSAllowOrigins: "*",
+		DBHost: server.Hostname(), DBPort: port, DBName: "test_" + uuid.NewString(),
+		DBUser: testUser, DBPassword: testPassword, DBAuthSource: "admin",
+	}
+}
+
+// prepareDatabase has nothing to create: collections appear on first write.
+func prepareDatabase(t *testing.T, app *container.Container) {
+	t.Helper()
+	t.Cleanup(func() {
+		database := app.Database.Collection("any").Database()
+		require.NoError(t, database.Drop(context.WithoutCancel(t.Context())))
+	})
+}
+
+func unreachableDatabase(cfg config.Config) config.Config {
+	cfg.DBPort = 1
+	return cfg
+}
+
+func TestNewDatabaseRejectsAnInvalidDSN(t *testing.T) {
+	t.Parallel()
+	_, err := infrastructure.NewDatabase(t.Context(), "not-a-dsn", "any")
+	require.Error(t, err)
+}

@@ -1,0 +1,37 @@
+package application
+
+import (
+	"context"
+
+	"{{ module_path }}/internal/contexts/dummy/domain"
+	"{{ module_path }}/internal/contexts/shared/contracts"
+	shared "{{ module_path }}/internal/contexts/shared/domain"
+)
+
+// DummyService implements the contract this context offers to the others.
+type DummyService struct {
+	dummies domain.DummyRepository
+}
+
+var _ contracts.DummyService = (*DummyService)(nil)
+
+// NewDummyService injects the port the service needs.
+func NewDummyService(dummies domain.DummyRepository) *DummyService {
+	return &DummyService{dummies: dummies}
+}
+
+// GetDummy implements contracts.DummyService.
+func (s *DummyService) GetDummy(ctx context.Context, rawID string) (contracts.DummySummary, bool, error) {
+	id, err := domain.ParseDummyID(rawID)
+	if err != nil {
+		return contracts.DummySummary{}, false, err
+	}
+	dummy, err := s.dummies.Get(ctx, id)
+	if shared.KindOf(err) == shared.KindNotFound {
+		return contracts.DummySummary{}, false, nil
+	}
+	if err != nil {
+		return contracts.DummySummary{}, false, err
+	}
+	return contracts.DummySummary{ID: string(dummy.ID), Name: dummy.Name}, true, nil
+}

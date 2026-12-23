@@ -1,0 +1,183 @@
+// Package infrastructure persists the dummy context on DynamoDB.
+package infrastructure
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"{{ module_path }}/internal/contexts/dummy/domain"
+	"{{ module_path }}/internal/contexts/shared/infrastructure"
+)
+
+// DummiesTable is the table this context owns; cmd/db-init creates it.
+const DummiesTable = "dummies"
+
+type dummyItem struct {
+	ID          string     `dynamodbav:"id"`
+	Name        string     `dynamodbav:"name"`
+	Description string     `dynamodbav:"description"`
+	CreatedAt   time.Time  `dynamodbav:"created_at"`
+	UpdatedAt   time.Time  `dynamodbav:"updated_at"`
+	DeletedAt   *time.Time `dynamodbav:"deleted_at,omitempty"`
+}
+
+func (i dummyItem) toEntity() *domain.Dummy {
+	return &domain.Dummy{ID: domain.DummyID(i.ID), Name: i.Name, Description: i.Description}
+}
+
+// DummyRepository implements domain.DummyRepository.
+type DummyRepository struct {
+	client *dynamodb.Client
+	table  *string
+}
+
+var _ domain.DummyRepository = (*DummyRepository)(nil)
+
+// NewDummyRepository returns a repository on that database.
+func NewDummyRepository(database *infrastructure.Database) *DummyRepository {
+	return &DummyRepository{client: database.Client, table: database.Table(DummiesTable)}
+}
+
+func key(id domain.DummyID) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{"id": &types.AttributeValueMemberS{Value: string(id)}}
+}
+
+// Add implements domain.DummyRepository.
+func (r *DummyRepository) Add(ctx context.Context, dummy *domain.Dummy) error {
+	now := time.Now().UTC()
+	item, err := attributevalue.MarshalMap(dummyItem{
+		ID: string(dummy.ID), Name: dummy.Name, Description: dummy.Description, CreatedAt: now, UpdatedAt: now,
+	})
+	if err != nil {
+		return fmt.Errorf("encode dummy: %w", err)
+	}
+	if _, err := r.client.PutItem(ctx, &dynamodb.PutItemInput{TableName: r.table, Item: item}); err != nil {
+		return fmt.Errorf("add dummy: %w", err)
+	}
+	return nil
+}
+
+// Get implements domain.DummyRepository.
+func (r *DummyRepository) Get(ctx context.Context, id domain.DummyID) (*domain.Dummy, error) {
+	output, err := r.client.GetItem(ctx, &dynamodb.GetItemInput{TableName: r.table, Key: key(id)})
+	if err != nil {
+		return nil, fmt.Errorf("get dummy: %w", err)
+	}
+	var item dummyItem
+	if err := attributevalue.UnmarshalMap(output.Item, &item); err != nil {
+		return nil, fmt.Errorf("decode dummy: %w", err)
+	}
+	if output.Item == nil || item.DeletedAt != nil {
+		return nil, domain.NewDummyNotFoundError(id)
+	}
+	return item.toEntity(), nil
+}
+
+// activeItems scans the whole table and sorts in memory: fine for an example, not for a
+// large table. Real listings should query an index and page with LastEvaluatedKey cursors.
+func (r *DummyRepository) activeItems(ctx context.Context) ([]dummyItem, error) {
+	filter, err := expression.NewBuilder().
+		WithFilter(expression.Name("deleted_at").AttributeNotExists()).Build()
+	if err != nil {
+		return nil, fmt.Errorf("build filter: %w", err)
+	}
+	var items []dummyItem
+	pages := dynamodb.NewScanPaginator(r.client, &dynamodb.ScanInput{
+		TableName:                r.table,
+		FilterExpression:         filter.Filter(),
+		ExpressionAttributeNames: filter.Names(),
+	})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("scan dummies: %w", err)
+		}
+		var decoded []dummyItem
+		if err := attributevalue.UnmarshalListOfMaps(page.Items, &decoded); err != nil {
+			return nil, fmt.Errorf("decode dummies: %w", err)
+		}
+		items = append(items, decoded...)
+	}
+	slices.SortFunc(items, func(a, b dummyItem) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return items, nil
+}
+
+// List implements domain.DummyRepository.
+func (r *DummyRepository) List(ctx context.Context, limit, offset int) ([]*domain.Dummy, error) {
+	items, err := r.activeItems(ctx)
+	if err != nil {
+		return nil, err
+	}
+	start := min(offset, len(items))
+	end := min(start+limit, len(items))
+	dummies := make([]*domain.Dummy, 0, end-start)
+	for _, item := range items[start:end] {
+		dummies = append(dummies, item.toEntity())
+	}
+	return dummies, nil
+}
+
+// Count implements domain.DummyRepository.
+func (r *DummyRepository) Count(ctx context.Context) (int64, error) {
+	items, err := r.activeItems(ctx)
+	return int64(len(items)), err
+}
+
+// change updates an active dummy; found is false when it is missing or already deleted.
+func (r *DummyRepository) change(
+	ctx context.Context, id domain.DummyID, update expression.UpdateBuilder,
+) (found bool, err error) {
+	expr, err := expression.NewBuilder().WithUpdate(update).WithCondition(
+		expression.Name("id").AttributeExists().And(expression.Name("deleted_at").AttributeNotExists()),
+	).Build()
+	if err != nil {
+		return false, fmt.Errorf("build update: %w", err)
+	}
+	_, err = r.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 r.table,
+		Key:                       key(id),
+		UpdateExpression:          expr.Update(),
+		ConditionExpression:       expr.Condition(),
+		ExpressionAttributeNames:  expr.Names(),
+		ExpressionAttributeValues: expr.Values(),
+	})
+	if _, missing := errors.AsType[*types.ConditionalCheckFailedException](err); missing {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Update implements domain.DummyRepository.
+func (r *DummyRepository) Update(ctx context.Context, dummy *domain.Dummy) error {
+	found, err := r.change(ctx, dummy.ID, expression.
+		Set(expression.Name("name"), expression.Value(dummy.Name)).
+		Set(expression.Name("description"), expression.Value(dummy.Description)).
+		Set(expression.Name("updated_at"), expression.Value(time.Now().UTC())))
+	if err != nil {
+		return fmt.Errorf("update dummy: %w", err)
+	}
+	if !found {
+		return domain.NewDummyNotFoundError(dummy.ID)
+	}
+	return nil
+}
+
+// Delete implements domain.DummyRepository.
+func (r *DummyRepository) Delete(ctx context.Context, id domain.DummyID) error {
+	_, err := r.change(ctx, id, expression.Set(expression.Name("deleted_at"), expression.Value(time.Now().UTC())))
+	if err != nil {
+		return fmt.Errorf("delete dummy: %w", err)
+	}
+	return nil
+}

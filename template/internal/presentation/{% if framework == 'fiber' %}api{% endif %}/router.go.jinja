@@ -1,0 +1,53 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/gofiber/fiber/v3"
+{%- if observability == 'complete' %}
+	"github.com/gofiber/fiber/v3/middleware/adaptor"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+{%- endif %}
+
+	"{{ module_path }}/internal/core/container"
+)
+
+// NewRouter builds the Fiber application with every route.
+func NewRouter(app *container.Container) *fiber.App {
+	router := fiber.New(fiber.Config{
+		AppName:      app.Config.AppName,
+		BodyLimit:    maxBodyBytes,
+		ReadTimeout:  readTimeout,
+		WriteTimeout: writeTimeout,
+		IdleTimeout:  idleTimeout,
+		// Fiber reuses its buffers between requests; logs and spans outlive the request, so
+		// the strings they keep must be copies.
+		Immutable: true,
+		// Errors raised before the middleware runs, such as a body over the limit.
+		ErrorHandler: respondError,
+	})
+	useMiddleware(router, app.Config)
+
+	router.Get("/", func(c fiber.Ctx) error {
+		return c.JSON(map[string]string{"service": app.Config.AppName, "docs": docsPath})
+	})
+	router.Get(healthPath, func(c fiber.Ctx) error {
+		status, body := checkHealth(c.Context(), app)
+		return c.Status(status).JSON(body)
+	})
+	router.Get(docsPath, func(c fiber.Ctx) error {
+		c.Set(fiber.HeaderContentType, "text/html; charset=utf-8")
+		return c.Status(http.StatusOK).Send(docsPage)
+	})
+	router.Get(openAPIPath, func(c fiber.Ctx) error {
+		c.Set(fiber.HeaderContentType, "application/yaml")
+		return c.Status(http.StatusOK).Send(openAPISpec)
+	})
+{%- if observability == 'complete' %}
+	router.Get(metricsPath, adaptor.HTTPHandler(promhttp.Handler()))
+{%- endif %}
+
+	v1 := router.Group(apiPrefix)
+	registerDummyRoutes(v1.Group("/dummies"), app.Dummy)
+	return router
+}

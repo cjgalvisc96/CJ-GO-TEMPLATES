@@ -1,0 +1,162 @@
+openapi: 3.0.3
+info:
+  title: {{ app_name }}
+  description: {{ description | tojson }}
+  version: 0.1.0
+paths:
+  /:
+    get:
+      tags: [meta]
+      summary: Name of the service
+      responses:
+        "200":
+          description: The service and where its documentation is
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [service, docs]
+                properties:
+                  service: {type: string}
+                  docs: {type: string}
+  /health:
+    get:
+      tags: [meta]
+      summary: Liveness and database check
+      responses:
+        "200":
+          description: Everything works
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+        "503":
+          description: A dependency is unavailable
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+  /api/v1/dummies:
+    post:
+      tags: [dummies]
+      summary: Create a dummy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateDummy"}
+      responses:
+        "201":
+          description: The new dummy
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Dummy"}
+        default: {$ref: "#/components/responses/Error"}
+    get:
+      tags: [dummies]
+      summary: List dummies, oldest first
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        "200":
+          description: A page of dummies
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DummyPage"}
+        default: {$ref: "#/components/responses/Error"}
+  /api/v1/dummies/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "`dummy-<uuid>`"
+        schema: {type: string}
+    get:
+      tags: [dummies]
+      summary: Get one dummy
+      responses:
+        "200":
+          description: The dummy
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Dummy"}
+        default: {$ref: "#/components/responses/Error"}
+    patch:
+      tags: [dummies]
+      summary: Update a dummy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/UpdateDummy"}
+      responses:
+        "200":
+          description: The updated dummy
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Dummy"}
+        default: {$ref: "#/components/responses/Error"}
+    delete:
+      tags: [dummies]
+      summary: Soft-delete a dummy
+      responses:
+        "204":
+          description: Deleted
+        default: {$ref: "#/components/responses/Error"}
+components:
+  responses:
+    Error:
+      description: Malformed (400), missing (404), conflicting (409) or invalid (422) request
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+  schemas:
+    CreateDummy:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        description: {type: string}
+    UpdateDummy:
+      type: object
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        description: {type: string}
+    Dummy:
+      type: object
+      additionalProperties: false
+      required: [id, name, description]
+      properties:
+        id: {type: string, example: dummy-3f2a9c1e-5b7d-4e8a-9c0b-1d2e3f4a5b6c}
+        name: {type: string}
+        description: {type: string}
+    DummyPage:
+      type: object
+      additionalProperties: false
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Dummy"}
+        total: {type: integer}
+        limit: {type: integer}
+        offset: {type: integer}
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status, checks]
+      properties:
+        status: {type: string, enum: [ok, degraded]}
+        checks:
+          type: object
+          additionalProperties: {type: string}
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error, detail]
+      properties:
+        error: {type: string, example: DummyNotFound}
+        detail: {type: string}

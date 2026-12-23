@@ -1,0 +1,81 @@
+package application_test
+
+import (
+	"context"
+
+	"{{ module_path }}/internal/contexts/dummy/domain"
+	shared "{{ module_path }}/internal/contexts/shared/domain"
+)
+
+// In-memory fakes of the ports, so the use cases are tested without a database.
+
+type fakeUnitOfWork struct{}
+
+func (fakeUnitOfWork) Do(ctx context.Context, fn func(ctx context.Context) error) error {
+	return fn(ctx)
+}
+
+type fakePublisher struct {
+	published []shared.Event
+	err       error
+}
+
+func (f *fakePublisher) Publish(_ context.Context, events ...shared.Event) error {
+	f.published = append(f.published, events...)
+	return f.err
+}
+
+// fakeRepository keeps dummies in insertion order; err makes every method fail.
+type fakeRepository struct {
+	dummies []domain.Dummy
+	err     error
+}
+
+func (f *fakeRepository) find(id domain.DummyID) int {
+	for i := range f.dummies {
+		if f.dummies[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (f *fakeRepository) Add(_ context.Context, dummy *domain.Dummy) error {
+	f.dummies = append(f.dummies, *dummy)
+	return f.err
+}
+
+func (f *fakeRepository) Get(_ context.Context, id domain.DummyID) (*domain.Dummy, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	i := f.find(id)
+	if i < 0 {
+		return nil, domain.NewDummyNotFoundError(id)
+	}
+	dummy := f.dummies[i]
+	return &dummy, nil
+}
+
+func (f *fakeRepository) List(_ context.Context, limit, offset int) ([]*domain.Dummy, error) {
+	var page []*domain.Dummy
+	for i := offset; i < min(offset+limit, len(f.dummies)); i++ {
+		page = append(page, &f.dummies[i])
+	}
+	return page, f.err
+}
+
+func (f *fakeRepository) Count(context.Context) (int64, error) {
+	return int64(len(f.dummies)), f.err
+}
+
+func (f *fakeRepository) Update(_ context.Context, dummy *domain.Dummy) error {
+	f.dummies[f.find(dummy.ID)] = *dummy
+	return f.err
+}
+
+func (f *fakeRepository) Delete(_ context.Context, id domain.DummyID) error {
+	i := f.find(id)
+	f.dummies = append(f.dummies[:i], f.dummies[i+1:]...)
+	return f.err
+}

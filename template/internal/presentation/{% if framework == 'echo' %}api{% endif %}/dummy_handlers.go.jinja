@@ -1,0 +1,73 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/labstack/echo/v5"
+
+	"{{ module_path }}/internal/contexts/dummy"
+)
+
+type dummyHandlers struct {
+	dummies *dummy.Module
+}
+
+func registerDummyRoutes(routes *echo.Group, module *dummy.Module) {
+	h := dummyHandlers{dummies: module}
+	routes.POST("", h.create)
+	routes.GET("", h.list)
+	routes.GET("/:id", h.get)
+	routes.PATCH("/:id", h.update)
+	routes.DELETE("/:id", h.delete)
+}
+
+func (h dummyHandlers) create(c *echo.Context) error {
+	payload, err := decode[createDummyRequest](c.Request().Body)
+	if err != nil {
+		return err
+	}
+	output, err := h.dummies.CreateDummy.Execute(c.Request().Context(), payload.toInput())
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusCreated, newDummyResponse(output))
+}
+
+func (h dummyHandlers) list(c *echo.Context) error {
+	limit, offset, err := parsePage(c.QueryParam("limit"), c.QueryParam("offset"))
+	if err != nil {
+		return err
+	}
+	page, err := h.dummies.ListDummies.Execute(c.Request().Context(), limit, offset)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, newPageResponse(page, newDummyResponse))
+}
+
+func (h dummyHandlers) get(c *echo.Context) error {
+	output, err := h.dummies.GetDummy.Execute(c.Request().Context(), c.Param("id"))
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, newDummyResponse(output))
+}
+
+func (h dummyHandlers) update(c *echo.Context) error {
+	payload, err := decode[updateDummyRequest](c.Request().Body)
+	if err != nil {
+		return err
+	}
+	output, err := h.dummies.UpdateDummy.Execute(c.Request().Context(), c.Param("id"), payload.toInput())
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, newDummyResponse(output))
+}
+
+func (h dummyHandlers) delete(c *echo.Context) error {
+	if err := h.dummies.DeleteDummy.Execute(c.Request().Context(), c.Param("id")); err != nil {
+		return err
+	}
+	return c.NoContent(http.StatusNoContent)
+}

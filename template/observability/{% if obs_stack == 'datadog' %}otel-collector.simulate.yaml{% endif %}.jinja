@@ -1,0 +1,12 @@
+# Merged over otel-collector.yaml when DD_SIMULATE=true: the same pipelines, sent to the
+# local fake Datadog intake instead of Datadog.
+exporters:
+  datadog:
+    metrics:
+      endpoint: http://{{ app_name }}-fakeintake:80
+    traces:
+      endpoint: http://{{ app_name }}-fakeintake:80
+{%- if observability == 'complete' %}
+    logs:
+      endpoint: http://{{ app_name }}-fakeintake:80
+{%- endif %}

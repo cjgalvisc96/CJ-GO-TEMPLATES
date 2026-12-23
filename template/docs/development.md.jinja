@@ -1,0 +1,64 @@
+# Development
+
+Requirements: [Go](https://go.dev/doc/install), [Task](https://taskfile.dev/) and
+{{ 'Podman' if container == 'podman' else 'Docker' }}. Run `task` to list every task.
+
+The linters and generators are pinned in `Taskfile.yml` and run with `go run`, so there is
+nothing to install: each one is compiled the first time it is used (a minute or two) and
+cached after that.
+
+## Everyday tasks
+
+| Task | What it does |
+|------|--------------|
+| `task env:create` | Download the modules, seed `.env` |
+| `task run` | Run the API on the host with hot reload (needs the database up) |
+| `task {{ container }}:up` | Start {{ db_title }} and the API in containers |
+| `task fix:linter` | Auto-fix lint issues and format |
+{%- if db == 'postgres' %}
+| `task sqlc:generate` | Regenerate the Go code after editing a `queries.sql` |
+{%- endif %}
+| `task check:all` | Every gate |
+| `task docs:serve` | Serve this documentation on http://127.0.0.1:8001 |
+
+## Tests
+
+| Tier | Path | What it covers |
+|------|------|----------------|
+| Unit | next to the code (`internal/**/*_test.go`) | Domain and use cases with in-memory fakes — no I/O |
+| Integration | `tests/integration` | Repositories and the HTTP API against a real {{ db_title }} |
+| Architecture | `tests/architecture` | The layer boundaries |
+
+Integration tests start a throwaway **{{ db_title }}** container
+([Testcontainers](https://golang.testcontainers.org/)) and remove it afterwards; only
+{{ 'Podman' if container == 'podman' else 'Docker' }} has to be running. Each test works in {{ {'postgres': 'its own database, created by the real migrations', 'mongo': 'its own database', 'dynamo': 'tables of its own'}[db] }}, so they
+run in parallel. Set `TEST_DATABASE_URL` to use a running server instead, as the CI does{{ '' if git_repo == 'gitlab' else ' on platforms without Docker' }}.
+{%- if container == 'podman' %}
+
+Testcontainers talks to Podman through its Docker-compatible socket; enable it once with
+`systemctl --user enable --now podman.socket`.
+{%- endif %}
+
+```bash
+task test:unit
+task test:integration
+task test:coverage       # fails under 95 % coverage
+```
+
+Run one test with `go test ./tests/integration -run TestDummyRoundTrip -v`.
+
+## Quality gates
+
+| Task | Tool |
+|------|------|
+| `task check:linter` | golangci-lint (lint, import order, format) |
+| `task check:build` | the Go compiler, and `go mod tidy` |
+| `task check:deadcode` | deadcode |
+{%- if db == 'postgres' %}
+| `task check:sqlc` | sqlc: the generated queries are up to date |
+{%- endif %}
+| `task check:architecture` | the boundary tests |
+| `task test:coverage` | the tests, the race detector and the coverage threshold |
+| `task check:vulnerabilities` | govulncheck — not part of `check:all`: its answer changes with the day |
+
+CI (`{{ ci_file }}`) runs the same tasks as independent jobs.

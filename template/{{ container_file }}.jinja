@@ -1,0 +1,32 @@
+# syntax=docker/dockerfile:1
+
+# --- Tools: independent of the project, so its layers are built once ---------
+FROM docker.io/library/golang:{{ go_version }}-alpine AS tools
+RUN CGO_ENABLED=0 go install github.com/air-verse/air@v1.68.0
+
+# --- Base: the Go toolchain and the modules (cached on go.sum) ---------------
+FROM docker.io/library/golang:{{ go_version }}-alpine AS base
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+
+# --- Dev: hot reload for local development -----------------------------------
+# The compose file mounts the sources over /app; air rebuilds on change. Building once here
+# leaves a warm build cache in the image, so the container starts quickly.
+FROM base AS dev
+COPY --from=tools /go/bin/air /usr/local/bin/air
+COPY . .
+RUN go build -buildvcs=false -o /tmp/warm/ ./cmd/... && rm -r /tmp/warm
+EXPOSE 8000
+CMD ["air", "-c", ".air.toml"]
+
+# --- Builder: static binaries ------------------------------------------------
+FROM base AS builder
+COPY . .
+RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/ ./cmd/...
+
+# --- Prod: nothing but the binaries, as a non-root user ----------------------
+FROM gcr.io/distroless/static-debian12:nonroot AS prod
+COPY --from=builder /out/ /usr/local/bin/
+EXPOSE 8000
+CMD ["api"]

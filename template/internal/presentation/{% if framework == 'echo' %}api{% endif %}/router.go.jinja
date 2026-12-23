@@ -1,0 +1,38 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/labstack/echo/v5"
+{%- if observability == 'complete' %}
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+{%- endif %}
+
+	"{{ module_path }}/internal/core/container"
+)
+
+// NewRouter builds the Echo instance with every route.
+func NewRouter(app *container.Container) *echo.Echo {
+	router := echo.New()
+	useMiddleware(router, app.Config)
+
+	router.GET("/", func(c *echo.Context) error {
+		return c.JSON(http.StatusOK, map[string]string{"service": app.Config.AppName, "docs": docsPath})
+	})
+	router.GET(healthPath, func(c *echo.Context) error {
+		return c.JSON(checkHealth(c.Request().Context(), app))
+	})
+	router.GET(docsPath, func(c *echo.Context) error {
+		return c.HTMLBlob(http.StatusOK, docsPage)
+	})
+	router.GET(openAPIPath, func(c *echo.Context) error {
+		return c.Blob(http.StatusOK, "application/yaml", openAPISpec)
+	})
+{%- if observability == 'complete' %}
+	router.GET(metricsPath, echo.WrapHandler(promhttp.Handler()))
+{%- endif %}
+
+	v1 := router.Group(apiPrefix)
+	registerDummyRoutes(v1.Group("/dummies"), app.Dummy)
+	return router
+}

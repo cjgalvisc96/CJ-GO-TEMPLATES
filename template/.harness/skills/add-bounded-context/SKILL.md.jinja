@@ -1,0 +1,115 @@
+---
+name: add-bounded-context
+description: >-
+  Add a new bounded context as a full vertical slice (domain → application → infrastructure →
+  module.go), register it in internal/core/container, expose it through the {{ framework_title }} API,
+  and write its tests.
+---
+
+# Skill: Add a Bounded Context
+
+Use this when introducing a new top-level domain (a peer to `dummy`). A context owns a **full
+vertical slice** and must obey `.harness/rules/architecture.md`. The `dummy` context is the
+reference implementation — mirror it.
+
+## When NOT to use this
+
+If the capability belongs inside an existing context, add a use case instead (`add-use-case`
+skill). A new context is justified only by a genuinely separate domain.
+
+## Steps
+
+### 1. Scaffold the slice
+
+Create `internal/contexts/<name>/`, one package per layer:
+
+```
+contexts/<name>/
+├── domain/
+│   ├── <name>.go         # the aggregate, its id type and the repository port
+│   ├── events.go
+│   └── errors.go
+├── application/
+│   ├── dto.go            # use-case inputs and outputs
+│   ├── commands.go       # one type per write use case
+│   └── queries.go        # one type per read use case
+├── infrastructure/
+{%- if db == 'postgres' %}
+│   ├── queries.sql       # the SQL; sqlc generates sqlc/ from it
+{%- endif %}
+│   └── repository.go     # the {{ db_title }} repository
+└── module.go             # NewModule: binds the port to the repository
+```
+
+### 2. Build inside-out
+
+1. **`domain/`** — plain Go: the aggregate, its id, its errors and the repository interface.
+2. **`application/`** — use cases that depend only on the domain interfaces.
+{%- if db == 'postgres' %}
+3. **The schema** — see step 3; sqlc checks the queries against it.
+4. **`infrastructure/`** — write `queries.sql`, add an entry for the context to `sqlc.yaml`, run
+   `task sqlc:generate`, and implement the port with `sqlc.New(database.Querier(ctx))`.
+{%- elif db == 'mongo' %}
+3. **`infrastructure/`** — the repository, built on `Database.Collection(...)`.
+{%- else %}
+3. **`infrastructure/`** — the table name and the repository, built on `Database.Client` and
+   `Database.Table(...)`.
+{%- endif %}
+
+### 3. Schema
+
+{% if migrations == 'goose' -%}
+`task goose:new NAME=add_<name>` creates the migration; write its `Up` and `Down`. Give the table
+the base columns of `dummies`: a prefixed id, timestamps and a soft-delete mark.
+{%- elif migrations == 'atlas' -%}
+Add the table to `migrations/schema.sql`, with the base columns of `dummies` (a prefixed id,
+timestamps and a soft-delete mark). `task atlas:diff NAME=add_<name>` then writes the migration;
+review it before committing.
+{%- elif migrations == 'init' -%}
+Add the table name to `Tables` in `internal/core/container/tables.go`; `task db:init` creates it.
+{%- else -%}
+Nothing to do: MongoDB creates the collection on first write. Create any index the context needs
+where its repository is wired.
+{%- endif %}
+
+### 4. Register the module
+
+Add a field to `Container` in `internal/core/container/container.go` and build it in `New`:
+
+```go
+<Name>: <name>.NewModule(database, events),
+```
+
+### 5. Contracts with other contexts
+
+Contexts never import each other; they talk through `contexts/shared/contracts/`.
+
+- **To offer something to other contexts**: write `contexts/shared/contracts/<name>.go` (message
+  structs + a `<Name>Service` interface), implement it in `contexts/<name>/application/service.go`,
+  and expose it as a field of the `Module`. Mirror `contracts/dummy.go` and
+  `dummy/application/service.go`.
+- **To use another context**: take its contract in the use case's constructor and pass the
+  implementation in from the container: `NewModule(database, events, dummies.Service)`.
+- **If two contexts need each other**, let one react to the other's domain events
+  (`events.Subscribe("DummyCreated", …)` in the container) or move the rule. Two-way calls usually
+  mean the boundary is misplaced.
+
+`tests/integration/contracts_test.go` shows a consumer.
+
+### 6. Presentation
+
+Add `<name>_schemas.go` and `<name>_handlers.go` to `internal/presentation/api/`, register the
+routes in `router.go`, and describe them in `openapi.yaml`.
+
+### 7. Tests
+
+- Unit tests next to the domain and the use cases, with in-memory fakes of the ports.
+- `tests/integration/` — the repository and the API routes.
+
+The architecture rules already cover the new context.
+
+## Verify
+
+```bash
+task check:all
+```

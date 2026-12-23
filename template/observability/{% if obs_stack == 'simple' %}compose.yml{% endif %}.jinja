@@ -1,0 +1,58 @@
+# Local observability stack — start it with `task observability:up`.
+#
+#   app (OpenTelemetry SDK) --OTLP/gRPC :4317--> otel-collector
+#       traces  --> tempo        (queried from Grafana)
+#       metrics --> prometheus   (scrapes the collector on :8889)
+#   grafana (http://localhost:3000) shows both.
+#
+# It joins the network of the main stack, so the app container reaches the
+# collector by name. The app exports unless OBSERVABILITY_ENABLE=false.
+name: {{ app_name }}-observability
+
+services:
+  otel-collector:
+    image: docker.io/otel/opentelemetry-collector-contrib:0.96.0
+    container_name: {{ app_name }}-otel-collector
+    command: ["--config=/etc/otel-collector.yaml"]
+    volumes:
+      - ./otel-collector.yaml:/etc/otel-collector.yaml:ro
+    ports:
+      - "${HOST_OTLP_PORT:-4317}:4317" # OTLP gRPC — also reachable from an app running on the host
+    networks: [{{ app_name }}-net]
+    depends_on: [tempo]
+
+  tempo:
+    image: docker.io/grafana/tempo:2.4.1
+    container_name: {{ app_name }}-tempo
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml:ro
+    networks: [{{ app_name }}-net]
+
+  prometheus:
+    image: docker.io/prom/prometheus:v2.51.0
+    container_name: {{ app_name }}-prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "${HOST_PROMETHEUS_PORT:-9090}:9090"
+    networks: [{{ app_name }}-net]
+
+  grafana:
+    image: docker.io/grafana/grafana:10.4.2
+    container_name: {{ app_name }}-grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin # local only: no login screen
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "${HOST_GRAFANA_PORT:-3000}:3000"
+    networks: [{{ app_name }}-net]
+    depends_on: [prometheus, tempo]
+
+networks:
+  {{ app_name }}-net:
+    name: {{ app_name }}-net
+    external: true

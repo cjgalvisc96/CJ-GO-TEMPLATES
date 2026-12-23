@@ -1,0 +1,40 @@
+package domain_test
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"{{ module_path }}/internal/contexts/dummy/domain"
+)
+
+func TestNewDummyTrimsTheNameAndRecordsTheEvent(t *testing.T) {
+	dummy, err := domain.NewDummy("  Widget ", "A thing")
+	require.NoError(t, err)
+	assert.Equal(t, "Widget", dummy.Name)
+
+	events := dummy.PullEvents()
+	require.Len(t, events, 1)
+	assert.Equal(t, "DummyCreated", events[0].EventName())
+}
+
+func TestNewDummyRejectsAnEmptyName(t *testing.T) {
+	for _, name := range []string{"", "   "} {
+		_, err := domain.NewDummy(name, "")
+		require.ErrorIs(t, err, domain.ErrEmptyDummyName)
+	}
+}
+
+func TestUpdateDetails(t *testing.T) {
+	dummy, err := domain.NewDummy("Widget", "Old")
+	require.NoError(t, err)
+
+	name, description, blank := " Gadget ", "New", " "
+	require.NoError(t, dummy.UpdateDetails(&name, &description))
+	require.NoError(t, dummy.UpdateDetails(nil, nil))
+	require.ErrorIs(t, dummy.UpdateDetails(&blank, nil), domain.ErrEmptyDummyName)
+
+	assert.Equal(t, "Gadget", dummy.Name)
+	assert.Equal(t, "New", dummy.Description)
+}

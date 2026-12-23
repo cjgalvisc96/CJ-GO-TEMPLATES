@@ -1,0 +1,65 @@
+package integration_test
+
+import (
+	"context"
+	"os"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"{{ module_path }}/internal/core/config"
+	"{{ module_path }}/internal/core/container"
+)
+
+const (
+	databasePort   = "8000/tcp"
+	databaseScheme = "http"
+)
+
+func init() {
+	// DynamoDB Local accepts any credentials; these keep the tests away from real ones.
+	_ = os.Setenv("AWS_ACCESS_KEY_ID", "local")
+	_ = os.Setenv("AWS_SECRET_ACCESS_KEY", "local")
+}
+
+func startDatabase(ctx context.Context) (*testcontainers.DockerContainer, error) {
+	return testcontainers.Run(
+		ctx, "docker.io/amazon/dynamodb-local:latest",
+		testcontainers.WithExposedPorts(databasePort),
+		testcontainers.WithWaitStrategy(wait.ForListeningPort(databasePort)),
+	)
+}
+
+// newDatabaseConfig returns settings with a table prefix of the test's own.
+func newDatabaseConfig(t *testing.T) config.Config {
+	t.Helper()
+	return config.Config{
+		AppName: "{{ app_name }}", CORSAllowOrigins: "*",
+		AWSRegion: "us-east-1", DynamoDBEndpointURL: databaseURL, DynamoDBTablePrefix: "test-" + uuid.NewString() + "-",
+	}
+}
+
+func prepareDatabase(t *testing.T, app *container.Container) {
+	t.Helper()
+	require.NoError(t, app.Database.EnsureTables(t.Context(), container.Tables...))
+}
+
+func unreachableDatabase(cfg config.Config) config.Config {
+	cfg.DynamoDBEndpointURL = "http://localhost:1"
+	return cfg
+}
+
+func TestEnsureTablesIsIdempotent(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	require.NoError(t, app.Database.EnsureTables(t.Context(), container.Tables...))
+}
+
+func TestEnsureTablesReportsAnUnreachableDatabase(t *testing.T) {
+	t.Parallel()
+	app := wire(t, unreachableDatabase(newDatabaseConfig(t)))
+	require.Error(t, app.Database.EnsureTables(t.Context(), container.Tables...))
+}
