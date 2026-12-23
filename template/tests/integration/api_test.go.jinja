@@ -272,9 +272,14 @@ func TestServeStopsGracefullyAndLimitsBodies(t *testing.T) {
 		assert.Equal(collect, http.StatusCreated, status)
 	}, 5*time.Second, 20*time.Millisecond)
 
-	status, err := post(`{"name":"` + strings.Repeat("x", 2<<20) + `"}`)
+	// The server may hang up before the client has sent everything: then the client sees a
+	// broken connection instead of the answer. Either way, nothing is stored.
+	if status, err := post(`{"name":"` + strings.Repeat("x", 2<<20) + `"}`); err == nil {
+		assert.Equal(t, http.StatusRequestEntityTooLarge, status)
+	}
+	page, err := app.Dummy.ListDummies.Execute(t.Context(), 1, 0)
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusRequestEntityTooLarge, status)
+	assert.EqualValues(t, 1, page.Total)
 
 	stop()
 	require.NoError(t, <-served)
