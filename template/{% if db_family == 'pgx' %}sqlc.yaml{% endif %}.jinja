@@ -14,11 +14,11 @@ sql:
 {%- if auth %}
   - engine: postgresql
     schema: {{ 'migrations' if migrations == 'goose' else 'migrations/versions' }}
-    queries: internal/contexts/shared/auth/infrastructure/queries.sql
+    queries: internal/contexts/auth/infrastructure/queries.sql
     gen:
       go:
         package: sqlc
-        out: internal/contexts/shared/auth/infrastructure/sqlc
+        out: internal/contexts/auth/infrastructure/sqlc
         sql_package: pgx/v5
         omit_unused_structs: true
 {%- endif %}

@@ -1,6 +1,6 @@
 package api
 
-import "{{ module_path }}/internal/contexts/shared/auth/application"
+import "{{ module_path }}/internal/contexts/auth/application"
 
 type logInRequest struct {
 	Email    string `json:"email" validate:"required,max=254"`

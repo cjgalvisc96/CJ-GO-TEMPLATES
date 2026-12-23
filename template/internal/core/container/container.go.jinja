@@ -12,10 +12,8 @@ import (
 	"time"
 {%- endif %}
 
-	"{{ module_path }}/internal/contexts/dummy"
-{%- if auth %}
-	"{{ module_path }}/internal/contexts/shared/auth"
-{%- endif %}
+{% if auth %}	"{{ module_path }}/internal/contexts/auth"
+{% endif %}	"{{ module_path }}/internal/contexts/dummy"
 	"{{ module_path }}/internal/contexts/shared/infrastructure"
 	"{{ module_path }}/internal/core/config"
 )

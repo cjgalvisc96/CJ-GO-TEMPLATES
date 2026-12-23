@@ -40,7 +40,7 @@ func violation(pkg, target string) string {
 
 	if rest, inContext := strings.CutPrefix(pkg, "internal/contexts/"); inContext {
 		context, layerPath, _ := strings.Cut(rest, "/")
-		layer = layerOf(layerPath)
+		layer, _, _ = strings.Cut(layerPath, "/") // contexts/orders/infrastructure/sqlc
 		own := "internal/contexts/" + context
 
 		switch {
@@ -69,17 +69,6 @@ func violation(pkg, target string) string {
 	}
 	if within(pkg, "internal") && within(local, "internal/presentation") {
 		return "nothing depends on presentation"
-	}
-	return ""
-}
-
-// layerOf finds the layer in the path of a package inside its context: contexts/orders/domain, or
-// contexts/shared/auth/domain, whose module is nested in the shared kernel.
-func layerOf(layerPath string) string {
-	for element := range strings.SplitSeq(layerPath, "/") {
-		if slices.Contains([]string{"domain", "application", "infrastructure", "contracts"}, element) {
-			return element
-		}
 	}
 	return ""
 }
@@ -153,9 +142,8 @@ func TestViolations(t *testing.T) {
 		{orders, module + "/internal/core/config", false},
 		{shared + "/domain", module + "/" + orders + "/domain", false},
 		{shared + "/contracts", module + "/" + shared + "/domain", false},
-		{shared + "/auth/domain", "github.com/golang-jwt/jwt/v5", false},
-		{shared + "/auth/application", module + "/" + shared + "/auth/infrastructure", false},
-		{shared + "/auth/infrastructure", "github.com/golang-jwt/jwt/v5", true},
+		{orders + "/application", module + "/internal/contexts/auth/domain", false},
+		{shared + "/domain", module + "/internal/contexts/auth/domain", false},
 		{"internal/core/container", module + "/" + orders, true},
 		{"internal/core/config", "net/http", false},
 		{"internal/core/container", module + "/internal/presentation/api", false},

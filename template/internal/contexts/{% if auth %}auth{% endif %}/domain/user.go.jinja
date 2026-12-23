@@ -5,9 +5,7 @@ import (
 	"context"
 	"regexp"
 	"strings"
-{% if authorization %}
-	authorization "{{ module_path }}/internal/contexts/shared/authorization/domain"
-{%- endif %}
+
 	"{{ module_path }}/internal/contexts/shared/domain"
 )
 
@@ -40,7 +38,7 @@ type User struct {
 	Email        string
 	PasswordHash string
 {%- if authorization %}
-	Role         authorization.Role
+	Role         Role
 {%- endif %}
 }
 
@@ -53,7 +51,7 @@ func NewUser(email, passwordHash string) (*User, error) {
 	return &User{
 		ID: UserID(domain.NewID(idPrefix)), Email: email, PasswordHash: passwordHash,
 {%- if authorization %}
-		Role: authorization.RoleMember,
+		Role: RoleMember,
 {%- endif %}
 	}, nil
 }
@@ -65,14 +63,6 @@ func NormaliseEmail(email string) (string, error) {
 		return "", ErrInvalidEmail
 	}
 	return email, nil
-}
-
-// Principal is who makes a request, as its access token says.
-type Principal struct {
-	UserID UserID
-{%- if authorization %}
-	Role   authorization.Role
-{%- endif %}
 }
 
 // UserRepository is the port that persists users.

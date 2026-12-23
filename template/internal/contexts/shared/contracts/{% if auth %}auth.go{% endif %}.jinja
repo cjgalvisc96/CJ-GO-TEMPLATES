@@ -1,0 +1,20 @@
+package contracts
+
+// Principal is who makes a request, as its access token says.
+type Principal struct {
+	UserID string
+{%- if authorization %}
+	Role   string
+{%- endif %}
+}
+
+// AuthService is what the rest of the application may ask the auth context.
+type AuthService interface {
+	// Authenticate returns who the access token belongs to, or an unauthenticated error when it
+	// is not valid.
+	Authenticate(token string) (Principal, error)
+{%- if authorization %}
+	// Authorize returns a denied error unless the caller's role grants the permission.
+	Authorize(principal Principal, permission string) error
+{%- endif %}
+}

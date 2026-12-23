@@ -15,10 +15,7 @@ import (
 {% elif db == 'sqlserver' %}
 	mssql "github.com/microsoft/go-mssqldb"
 {% endif %}
-	"{{ module_path }}/internal/contexts/shared/auth/domain"
-{%- if authorization %}
-	authorization "{{ module_path }}/internal/contexts/shared/authorization/domain"
-{%- endif %}
+	"{{ module_path }}/internal/contexts/auth/domain"
 {%- if db == 'clickhouse' %}
 	shared "{{ module_path }}/internal/contexts/shared/domain"
 {%- endif %}
@@ -108,6 +105,6 @@ func (r *UserRepository) find(ctx context.Context, query, key string) (*domain.U
 		return nil, fmt.Errorf("get user: %w", err)
 	}
 	return &domain.User{
-		ID: domain.UserID(id), Email: email, PasswordHash: passwordHash,{{ ' Role: authorization.Role(role),' if authorization else '' }}
+		ID: domain.UserID(id), Email: email, PasswordHash: passwordHash,{{ ' Role: domain.Role(role),' if authorization else '' }}
 	}, nil
 }

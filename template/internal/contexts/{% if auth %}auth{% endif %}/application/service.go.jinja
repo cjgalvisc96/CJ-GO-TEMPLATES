@@ -1,0 +1,34 @@
+package application
+
+{% if authorization -%}
+import (
+	"{{ module_path }}/internal/contexts/auth/domain"
+	"{{ module_path }}/internal/contexts/shared/contracts"
+)
+{%- else -%}
+import "{{ module_path }}/internal/contexts/shared/contracts"
+{%- endif %}
+
+// AuthService implements the contract this context offers to the rest of the application.
+type AuthService struct {
+	tokens TokenService
+}
+
+var _ contracts.AuthService = (*AuthService)(nil)
+
+// NewAuthService injects the port the service needs.
+func NewAuthService(tokens TokenService) *AuthService {
+	return &AuthService{tokens: tokens}
+}
+
+// Authenticate implements contracts.AuthService.
+func (s *AuthService) Authenticate(token string) (contracts.Principal, error) {
+	return s.tokens.VerifyAccess(token)
+}
+{%- if authorization %}
+
+// Authorize implements contracts.AuthService.
+func (s *AuthService) Authorize(principal contracts.Principal, permission string) error {
+	return domain.Role(principal.Role).Require(permission)
+}
+{%- endif %}

@@ -1,6 +1,9 @@
 package application
 
-import "{{ module_path }}/internal/contexts/shared/auth/domain"
+import (
+	"{{ module_path }}/internal/contexts/auth/domain"
+	"{{ module_path }}/internal/contexts/shared/contracts"
+)
 
 // PasswordHasher turns passwords into something safe to store.
 type PasswordHasher interface {
@@ -14,6 +17,6 @@ type PasswordHasher interface {
 // unauthenticated error for a token that is not valid.
 type TokenService interface {
 	Issue(user *domain.User) (Tokens, error)
-	VerifyAccess(token string) (domain.Principal, error)
+	VerifyAccess(token string) (contracts.Principal, error)
 	VerifyRefresh(token string) (domain.UserID, error)
 }

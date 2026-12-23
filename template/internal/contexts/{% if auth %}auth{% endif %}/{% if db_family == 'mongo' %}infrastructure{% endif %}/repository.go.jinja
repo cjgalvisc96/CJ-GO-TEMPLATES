@@ -10,10 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"{{ module_path }}/internal/contexts/shared/auth/domain"
-{%- if authorization %}
-	authorization "{{ module_path }}/internal/contexts/shared/authorization/domain"
-{%- endif %}
+	"{{ module_path }}/internal/contexts/auth/domain"
 	"{{ module_path }}/internal/contexts/shared/infrastructure"
 )
 
@@ -92,7 +89,7 @@ func (r *UserRepository) find(ctx context.Context, field, value string) (*domain
 	return &domain.User{
 		ID: domain.UserID(document.ID), Email: document.Email, PasswordHash: document.PasswordHash,
 {%- if authorization %}
-		Role: authorization.Role(document.Role),
+		Role: domain.Role(document.Role),
 {%- endif %}
 	}, nil
 }
