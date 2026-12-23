@@ -46,6 +46,14 @@ func handleErrors(c *gin.Context) {
 	}()
 	c.Next()
 	if err := c.Errors.Last(); err != nil && !c.Writer.Written() {
+{%- if auth %}
+		status, body := toErrorResponse(c.Request.Context(), err.Err)
+		if status == http.StatusUnauthorized {
+			c.Header(challengeHeader, challenge)
+		}
+		c.JSON(status, body)
+{%- else %}
 		c.JSON(toErrorResponse(c.Request.Context(), err.Err))
+{%- endif %}
 	}
 }

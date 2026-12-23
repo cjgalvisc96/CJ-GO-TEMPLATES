@@ -1,0 +1,173 @@
+package application
+
+import (
+	"context"
+	"log/slog"
+
+	"{{ module_path }}/internal/contexts/shared/application"
+	"{{ module_path }}/internal/contexts/shared/auth/domain"
+{%- if authorization %}
+	authorization "{{ module_path }}/internal/contexts/shared/authorization/domain"
+{%- endif %}
+	shared "{{ module_path }}/internal/contexts/shared/domain"
+)
+
+var (
+	errWrongCredentials = shared.NewUnauthenticatedError("wrong email or password")
+	errUserIsGone       = shared.NewUnauthenticatedError("this user no longer exists")
+)
+
+// RegisterUser creates a user.
+type RegisterUser struct {
+	uow    application.UnitOfWork
+	users  domain.UserRepository
+	hasher PasswordHasher
+}
+
+// NewRegisterUser injects the ports the use case needs.
+func NewRegisterUser(
+	uow application.UnitOfWork, users domain.UserRepository, hasher PasswordHasher,
+) *RegisterUser {
+	return &RegisterUser{uow: uow, users: users, hasher: hasher}
+}
+
+// Execute runs the use case.
+func (c *RegisterUser) Execute(ctx context.Context, input Credentials) (UserOutput, error) {
+	user, err := domain.NewUser(input.Email, c.hasher.Hash(input.Password))
+	if err != nil {
+		return UserOutput{}, err
+	}
+	err = c.uow.Do(ctx, func(ctx context.Context) error { return c.users.Add(ctx, user) })
+	if err != nil {
+		return UserOutput{}, err
+	}
+	slog.InfoContext(ctx, "user.registered", "user_id", user.ID)
+	return newUserOutput(user), nil
+}
+
+// LogIn trades credentials for tokens.
+type LogIn struct {
+	users  domain.UserRepository
+	hasher PasswordHasher
+	tokens TokenService
+}
+
+// NewLogIn injects the ports the use case needs.
+func NewLogIn(users domain.UserRepository, hasher PasswordHasher, tokens TokenService) *LogIn {
+	return &LogIn{users: users, hasher: hasher, tokens: tokens}
+}
+
+// Execute runs the use case. An unknown address and a wrong password get the same answer after
+// the same time, so nobody can find out which addresses are registered.
+func (c *LogIn) Execute(ctx context.Context, input Credentials) (Tokens, error) {
+	email, err := domain.NormaliseEmail(input.Email)
+	if err != nil {
+		return Tokens{}, err
+	}
+	user, err := c.users.GetByEmail(ctx, email)
+	if shared.KindOf(err) == shared.KindNotFound {
+		user, err = &domain.User{}, nil
+	}
+	if err != nil {
+		return Tokens{}, err
+	}
+	if !c.hasher.Verify(input.Password, user.PasswordHash) {
+		slog.WarnContext(ctx, "user.login_failed", "user_id", user.ID)
+		return Tokens{}, errWrongCredentials
+	}
+	slog.InfoContext(ctx, "user.logged_in", "user_id", user.ID)
+	return c.tokens.Issue(user)
+}
+
+// RefreshTokens trades a refresh token for new tokens, with the user as it is now.
+type RefreshTokens struct {
+	users  domain.UserRepository
+	tokens TokenService
+}
+
+// NewRefreshTokens injects the ports the use case needs.
+func NewRefreshTokens(users domain.UserRepository, tokens TokenService) *RefreshTokens {
+	return &RefreshTokens{users: users, tokens: tokens}
+}
+
+// Execute runs the use case.
+func (c *RefreshTokens) Execute(ctx context.Context, refreshToken string) (Tokens, error) {
+	id, err := c.tokens.VerifyRefresh(refreshToken)
+	if err != nil {
+		return Tokens{}, err
+	}
+	user, err := getActive(ctx, c.users, id)
+	if err != nil {
+		return Tokens{}, err
+	}
+	return c.tokens.Issue(user)
+}
+
+// GetUser reads the user behind a token.
+type GetUser struct {
+	users domain.UserRepository
+}
+
+// NewGetUser injects the port the use case needs.
+func NewGetUser(users domain.UserRepository) *GetUser {
+	return &GetUser{users: users}
+}
+
+// Execute runs the use case.
+func (q *GetUser) Execute(ctx context.Context, id domain.UserID) (UserOutput, error) {
+	user, err := getActive(ctx, q.users, id)
+	if err != nil {
+		return UserOutput{}, err
+	}
+	return newUserOutput(user), nil
+}
+
+// getActive reads the user of a valid token, who may have been removed since it was issued.
+func getActive(ctx context.Context, users domain.UserRepository, id domain.UserID) (*domain.User, error) {
+	user, err := users.Get(ctx, id)
+	if shared.KindOf(err) == shared.KindNotFound {
+		return nil, errUserIsGone
+	}
+	return user, err
+}
+{%- if authorization %}
+
+// ChangeRole gives a user a role. It is run by an operator (`task auth:role`): the API offers
+// no way to gain a role.
+type ChangeRole struct {
+	uow   application.UnitOfWork
+	users domain.UserRepository
+}
+
+// NewChangeRole injects the ports the use case needs.
+func NewChangeRole(uow application.UnitOfWork, users domain.UserRepository) *ChangeRole {
+	return &ChangeRole{uow: uow, users: users}
+}
+
+// Execute runs the use case.
+func (c *ChangeRole) Execute(ctx context.Context, rawEmail, rawRole string) (UserOutput, error) {
+	role, err := authorization.ParseRole(rawRole)
+	if err != nil {
+		return UserOutput{}, err
+	}
+	email, err := domain.NormaliseEmail(rawEmail)
+	if err != nil {
+		return UserOutput{}, err
+	}
+	var output UserOutput
+	err = c.uow.Do(ctx, func(ctx context.Context) error {
+		user, err := c.users.GetByEmail(ctx, email)
+		if err != nil {
+			return err
+		}
+		user.Role = role
+		output = newUserOutput(user)
+		return c.users.SetRole(ctx, user)
+	})
+	if err != nil {
+		return UserOutput{}, err
+	}
+	slog.InfoContext(ctx, "user.role_changed", "user_id", output.ID, "role", output.Role)
+	return output, nil
+}
+{%- endif %}

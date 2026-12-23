@@ -22,9 +22,13 @@ tasks:
       MODULE          Go module path, e.g. github.com/acme/my-app (default: APP)
       GO_VERSION      Go version, 1.26 or newer, as 1.x or 1.x.y (default: 1.27.5)
       GIT_REPO        github | gitlab: which CI pipeline to generate (default: gitlab)
-      DB              postgres | mongo | dynamo (default: postgres)
-      DB_NAME         database name (default: APP with underscores; unused by dynamo)
+      DB              postgres | mongo (default: postgres)
+      DB_NAME         database name (default: APP with underscores)
       DB_MIGRATION    goose | atlas: migration tool for PostgreSQL (default: goose)
+      AUTH            true | false: users, registration and login (default: false)
+      AUTH_ENGINE     jwt (default: jwt)
+      AUTHORIZATION   true | false: what each user may do; needs AUTH=true (default: false)
+      AUTHORIZATION_ENGINE  rbac (default: rbac)
       CONTAINER       docker | podman: engine used by the local stack (default: docker)
       OWNER           local | dev | prod: the environment (default: local)
       OBSERVABILITY   simple | complete: HTTP traces and metrics, or also database spans,
@@ -45,6 +49,10 @@ tasks:
       DB: "{{.DB}}"
       DB_NAME: "{{.DB_NAME}}"
       DB_MIGRATION: "{{.DB_MIGRATION}}"
+      AUTH: "{{.AUTH}}"
+      AUTH_ENGINE: "{{.AUTH_ENGINE}}"
+      AUTHORIZATION: "{{.AUTHORIZATION}}"
+      AUTHORIZATION_ENGINE: "{{.AUTHORIZATION_ENGINE}}"
       CONTAINER: "{{.CONTAINER}}"
       OWNER: "{{.OWNER}}"
       OBSERVABILITY: "{{.OBSERVABILITY}}"
@@ -67,12 +75,52 @@ tasks:
       DB: "{{.DB}}"
       DB_NAME: "{{.DB_NAME}}"
       DB_MIGRATION: "{{.DB_MIGRATION}}"
+      AUTH: "{{.AUTH}}"
+      AUTH_ENGINE: "{{.AUTH_ENGINE}}"
+      AUTHORIZATION: "{{.AUTHORIZATION}}"
+      AUTHORIZATION_ENGINE: "{{.AUTHORIZATION_ENGINE}}"
       CONTAINER: "{{.CONTAINER}}"
       OWNER: "{{.OWNER}}"
       OBSERVABILITY: "{{.OBSERVABILITY}}"
       OBSERVABILITY_ENGINE: "{{.OBSERVABILITY_ENGINE}}"
     cmds:
       - ./scripts/test-template.sh
+
+  test:stack:
+    desc: "Generate an app and run its real stack: build, migrate, start, smoke test, stop (narrow with FRAMEWORK, DB, CONTAINER...)"
+    env:
+      FRAMEWORK: "{{.FRAMEWORK}}"
+      DB: "{{.DB}}"
+      DB_MIGRATION: "{{.DB_MIGRATION}}"
+      AUTH: "{{.AUTH}}"
+      AUTH_ENGINE: "{{.AUTH_ENGINE}}"
+      AUTHORIZATION: "{{.AUTHORIZATION}}"
+      AUTHORIZATION_ENGINE: "{{.AUTHORIZATION_ENGINE}}"
+      CONTAINER: "{{.CONTAINER}}"
+      OBSERVABILITY: "{{.OBSERVABILITY}}"
+      OBSERVABILITY_ENGINE: "{{.OBSERVABILITY_ENGINE}}"
+    cmds:
+      - ./scripts/test-stack.sh
+
+  test:update:
+    desc: Prove that a generated project can take a later version of the template and keep its own changes
+    cmds:
+      - ./scripts/test-update.sh
+
+  release:
+    desc: "Publish the current main as a version, which is what new projects and task template:update get (VERSION=v1.2.0)"
+    requires:
+      vars: [VERSION]
+    preconditions:
+      - sh: echo "{{.VERSION}}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+        msg: "VERSION must look like v1.2.0"
+      - sh: test "$(git branch --show-current)" = main && test -z "$(git status --porcelain)"
+        msg: "Release from a clean main."
+      - sh: git fetch --quiet origin main && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+        msg: "main differs from origin/main: push (and let CI pass) or pull first."
+    cmds:
+      - git tag --annotate "{{.VERSION}}" --message "{{.VERSION}}"
+      - git push origin "{{.VERSION}}"
 
   install-skill:
     desc: Install the /create-app Claude Code skill for every project (~/.claude/skills)

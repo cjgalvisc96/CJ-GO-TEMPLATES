@@ -51,6 +51,9 @@ func newApp(t *testing.T) *container.Container {
 
 func wire(t *testing.T, cfg config.Config) *container.Container {
 	t.Helper()
+{%- if auth %}
+	cfg.JWTSecret, cfg.JWTAccessMinutes, cfg.JWTRefreshDays = jwtSecret, 15, 7
+{%- endif %}
 	app, err := container.New(t.Context(), cfg)
 	require.NoError(t, err)
 	// t.Context is already cancelled when cleanups run.

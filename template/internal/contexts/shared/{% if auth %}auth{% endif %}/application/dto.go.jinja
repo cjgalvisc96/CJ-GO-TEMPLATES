@@ -1,0 +1,34 @@
+// Package application holds the use cases of authentication, one type per use case.
+package application
+
+import (
+	"time"
+
+	"{{ module_path }}/internal/contexts/shared/auth/domain"
+)
+
+// Credentials is what a user registers and logs in with.
+type Credentials struct {
+	Email    string
+	Password string
+}
+
+// Tokens is a session: the access token opens the routes, the refresh token renews both.
+type Tokens struct {
+	Access    string
+	Refresh   string
+	ExpiresIn time.Duration // how long the access token lasts
+}
+
+// UserOutput is what the use cases return: plain data, never the entity.
+type UserOutput struct {
+	ID    string
+	Email string
+{%- if authorization %}
+	Role  string
+{%- endif %}
+}
+
+func newUserOutput(user *domain.User) UserOutput {
+	return UserOutput{ID: string(user.ID), Email: user.Email{{ ', Role: string(user.Role)' if authorization else '' }}}
+}

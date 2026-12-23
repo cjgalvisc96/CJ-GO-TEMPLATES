@@ -1,0 +1,54 @@
+package api
+
+import "{{ module_path }}/internal/contexts/shared/auth/application"
+
+type logInRequest struct {
+	Email    string `json:"email" validate:"required,max=254"`
+	Password string `json:"password" validate:"required,max=128"`
+}
+
+func (r logInRequest) toInput() application.Credentials {
+	return application.Credentials{Email: r.Email, Password: r.Password}
+}
+
+type registerRequest struct {
+	Email string `json:"email" validate:"required,max=254"`
+	// Length is what makes a password strong; the maximum bounds the cost of hashing it.
+	Password string `json:"password" validate:"required,min=12,max=128"`
+}
+
+func (r registerRequest) toInput() application.Credentials {
+	return application.Credentials{Email: r.Email, Password: r.Password}
+}
+
+type refreshRequest struct {
+	RefreshToken string `json:"refresh_token" validate:"required"`
+}
+
+// TokenResponse is the answer to logging in and refreshing.
+type TokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int    `json:"expires_in"`
+}
+
+func newTokenResponse(tokens application.Tokens) TokenResponse {
+	return TokenResponse{
+		AccessToken: tokens.Access, RefreshToken: tokens.Refresh,
+		TokenType: "bearer", ExpiresIn: int(tokens.ExpiresIn.Seconds()),
+	}
+}
+
+// UserResponse is the public representation of a user.
+type UserResponse struct {
+	ID    string `json:"id"`
+	Email string `json:"email"`
+{%- if authorization %}
+	Role  string `json:"role"`
+{%- endif %}
+}
+
+func newUserResponse(output application.UserOutput) UserResponse {
+	return UserResponse{ID: output.ID, Email: output.Email{{ ', Role: output.Role' if authorization else '' }}}
+}

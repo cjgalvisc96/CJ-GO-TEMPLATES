@@ -6,19 +6,20 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"{{ module_path }}/internal/contexts/dummy"
+	"{{ module_path }}/internal/core/container"
 )
 
 type dummyHandlers struct {
 	dummies *dummy.Module
 }
 
-func registerDummyRoutes(routes *gin.RouterGroup, module *dummy.Module) {
-	h := dummyHandlers{dummies: module}
-	routes.POST("", h.create)
-	routes.GET("", h.list)
-	routes.GET("/:id", h.get)
-	routes.PATCH("/:id", h.update)
-	routes.DELETE("/:id", h.delete)
+func registerDummyRoutes(routes *gin.RouterGroup, app *container.Container) {
+	h := dummyHandlers{dummies: app.Dummy}
+	routes.POST("", {{ 'requirePermission(app, "dummies:write"), ' if authorization else '' }}h.create)
+	routes.GET("", {{ 'requirePermission(app, "dummies:read"), ' if authorization else '' }}h.list)
+	routes.GET("/:id", {{ 'requirePermission(app, "dummies:read"), ' if authorization else '' }}h.get)
+	routes.PATCH("/:id", {{ 'requirePermission(app, "dummies:write"), ' if authorization else '' }}h.update)
+	routes.DELETE("/:id", {{ 'requirePermission(app, "dummies:delete"), ' if authorization else '' }}h.delete)
 }
 
 func (h dummyHandlers) create(c *gin.Context) {

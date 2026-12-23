@@ -14,47 +14,94 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scripts:
+    name: Scripts (shellcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck scripts/*.sh
+
   born-green:
-    name: Generated ${{ matrix.framework }} app on ${{ matrix.db }} (${{ matrix.observability }} observability, ${{ matrix.engine }}, ${{ matrix.migration }}) passes its quality gate
+    name: Gate (${{ matrix.framework }}, ${{ matrix.db }}, ${{ matrix.migration }}, ${{ matrix.observability }}, ${{ matrix.engine }}, OWNER=${{ matrix.owner }} ${{ matrix.options }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         framework: [gin, echo, chi, fiber]
         observability: [simple, complete]
+        db: [postgres]
         engine: [grafana]
         migration: [goose]
-        db: [postgres]
+        owner: [local]
         include:
-          - {framework: gin, observability: complete, engine: datadog, migration: goose, db: postgres}
-          - {framework: echo, observability: simple, engine: datadog, migration: goose, db: postgres}
-          - {framework: gin, observability: complete, engine: grafana, migration: atlas, db: postgres}
-          - {framework: gin, observability: complete, engine: grafana, migration: goose, db: mongo}
-          - {framework: gin, observability: complete, engine: grafana, migration: goose, db: dynamo}
+          - {framework: gin, observability: complete, engine: datadog, migration: goose, db: postgres, owner: prod}
+          - {framework: echo, observability: simple, engine: datadog, migration: goose, db: postgres, owner: local}
+          - {framework: gin, observability: complete, engine: grafana, migration: atlas, db: postgres, owner: local}
+          - {framework: chi, observability: complete, engine: grafana, migration: goose, db: mongo, owner: local}
+          - {framework: gin, observability: complete, engine: grafana, migration: goose, db: postgres, owner: local, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: echo, observability: complete, engine: grafana, migration: atlas, db: postgres, owner: local, options: "AUTH=true"}
+          - {framework: chi, observability: complete, engine: grafana, migration: goose, db: postgres, owner: local, options: "AUTH=true"}
+          - {framework: chi, observability: complete, engine: grafana, migration: atlas, db: postgres, owner: prod, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: fiber, observability: complete, engine: grafana, migration: goose, db: mongo, owner: local, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: gin, observability: simple, engine: grafana, migration: goose, db: mongo, owner: local, options: "AUTH=true"}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: 1.27.5
-          cache: false
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: >-
+          task test FRAMEWORK=${{ matrix.framework }} DB=${{ matrix.db }}
+          DB_MIGRATION=${{ matrix.migration }} OBSERVABILITY=${{ matrix.observability }}
+          OBSERVABILITY_ENGINE=${{ matrix.engine }} OWNER=${{ matrix.owner }} ${{ matrix.options }}
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
+  security:
+    name: Security of a generated app (${{ matrix.gate }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: ["check:sast", "check:security", "check:image", "check:vulnerabilities"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          enable-cache: true
-          ignore-nothing-to-cache: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: task create-app APP=demo OUTPUT="$RUNNER_TEMP" TEMPLATE=local AUTH=true AUTHORIZATION=true
+      - run: task ${{ matrix.gate }}
+        working-directory: ${{ runner.temp }}/demo
 
-      - name: Install Task
-        uses: arduino/setup-task@v2
+  stack:
+    name: Stack (${{ matrix.framework }}, ${{ matrix.db }}, ${{ matrix.migration }}, ${{ matrix.engine }}, ${{ matrix.container }} ${{ matrix.options }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {framework: gin, db: postgres, migration: goose, engine: grafana, container: docker}
+          - {framework: echo, db: postgres, migration: atlas, engine: datadog, container: docker}
+          - {framework: chi, db: postgres, migration: goose, engine: datadog, container: docker, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: fiber, db: mongo, migration: goose, engine: datadog, container: docker, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: gin, db: mongo, migration: goose, engine: grafana, container: podman}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: 3.x
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - if: matrix.container == 'podman'
+        run: systemctl --user start podman.socket
+      - run: >-
+          task test:stack FRAMEWORK=${{ matrix.framework }} DB=${{ matrix.db }}
+          DB_MIGRATION=${{ matrix.migration }} OBSERVABILITY_ENGINE=${{ matrix.engine }}
+          CONTAINER=${{ matrix.container }} ${{ matrix.options }}
 
-      - name: Configure git identity (create-app makes a first commit)
-        run: |
-          git config --global user.name "ci"
-          git config --global user.email "ci@example.invalid"
-
-      - name: Generate and check
-        run: task test FRAMEWORK=${{ matrix.framework }} OBSERVABILITY=${{ matrix.observability }} OBSERVABILITY_ENGINE=${{ matrix.engine }} DB_MIGRATION=${{ matrix.migration }} DB=${{ matrix.db }}
+  update:
+    name: Update a generated project
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: task test:update

@@ -11,8 +11,8 @@ layered as domain → application → infrastructure.
 task env:create          # download the modules + seed .env from .env.example
 task {{ container }}:up           # {{ db_title }} and the API on http://localhost:8000
 task {{ container }}:smoke        # /health + a dummies round-trip against the running stack
-task check:all           # lint, build, dead code, tests + coverage, architecture
-task                     # every available task
+task check:all           # lint, build, dead code, insecure code, tests + coverage, architecture
+task help                # every available task
 ```
 
 Requirements: [Go](https://go.dev/doc/install), [Task](https://taskfile.dev/) and
@@ -24,12 +24,22 @@ built by `go run` the first time it is used, which takes a minute or two.
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/health` | Liveness + database check (`503` when degraded) |
+{%- if auth %}
+| `POST` | `/api/v1/auth/register` | Create a user |
+| `POST` | `/api/v1/auth/token` | Log in: an access token and a refresh token |
+| `POST` | `/api/v1/auth/refresh` | Trade the refresh token for new ones |
+| `GET` | `/api/v1/auth/me` | The user behind the token |
+{%- endif %}
 | `POST` | `/api/v1/dummies` | Create a dummy |
 | `GET` | `/api/v1/dummies?limit=&offset=` | List dummies (paginated) |
 | `GET` | `/api/v1/dummies/{id}` | Get one dummy |
 | `PATCH` | `/api/v1/dummies/{id}` | Update a dummy |
 | `DELETE` | `/api/v1/dummies/{id}` | Soft-delete a dummy |
 
+{% if auth -%}
+Every `dummies` route needs `Authorization: Bearer <access token>`{{ '. A new user is a `member`, who may do\neverything but delete: `task auth:role EMAIL=ana@example.com ROLE=admin` makes them an `admin`' if authorization else '' }}.
+
+{% endif -%}
 Interactive docs: <http://localhost:8000/docs>. The API is described in
 `internal/presentation/api/openapi.yaml`, and the integration tests validate every response
 against it.
@@ -43,14 +53,15 @@ once your own domain exists.
 cmd/
 ├── api/                   # serves the HTTP API
 {%- if migrations == 'goose' %}
-└── migrate/               # applies the migrations
-{%- elif migrations == 'init' %}
-└── db-init/               # creates the missing tables
+├── migrate/               # applies the migrations
+{%- endif %}
+{%- if authorization %}
+├── change-role/           # gives a user a role (task auth:role)
 {%- endif %}
 internal/
 ├── core/                  # config, logging, telemetry, and container (the composition root)
 ├── contexts/
-│   ├── shared/            # shared kernel: domain primitives, contracts/ between contexts, database
+│   ├── shared/            # shared kernel: domain primitives, contracts/ between contexts, database{{ ', auth' if auth else '' }}{{ ', authorization' if authorization else '' }}
 │   └── dummy/             # example bounded context
 │       ├── domain/            # the aggregate, its events, errors and repository port
 │       ├── application/       # dto.go, commands.go, queries.go — one type per use case
@@ -76,10 +87,15 @@ Observability is on by default: `task {{ container }}:up` also starts the stack 
 {%- else %} and shows them in Grafana
 {%- endif %}. `OBSERVABILITY_ENABLE=false` turns it off.
 
+## Updates from the template
+
+`task template:check` tells whether the template this project came from has a newer version, and
+`task template:update` brings it in, keeping your changes.
+
 ## AI-assisted development
 
 - `AGENTS.md` — the entry point AI tools read; it points into `.harness/`.
-- `.harness/` — everything an agent needs, for any model: role charters (start at
-  `.harness/README.md`), `rules/` (architecture, coding style, testing), `skills/` (adding a
-  bounded context or a use case) and `commands/` (the quality gate).
-- `.claude/` and `CLAUDE.md` — only symlinks into `.harness/`, so Claude Code finds the same files.
+- `.harness/` — everything an agent needs, for any model: `rules/`, `skills/` (adding a
+  bounded context or a use case), `agents/` (architect, tester), `commands/` (the quality gate) and
+  `hooks/` (lint each edited file). Start at `.harness/README.md`.
+- `.claude/` and `CLAUDE.md` — symlinks into `.harness/`, plus the settings that connect the hook.

@@ -36,6 +36,9 @@ func NewRouter(app *container.Container) *gin.Engine {
 {%- endif %}
 
 	v1 := router.Group(apiPrefix)
-	registerDummyRoutes(v1.Group("/dummies"), app.Dummy)
+{%- if auth %}
+	registerAuthRoutes(v1.Group("/auth"), app)
+{%- endif %}
+	registerDummyRoutes(v1.Group("/dummies"{{ ', authenticated(app)' if auth and not authorization else '' }}), app)
 	return router
 }

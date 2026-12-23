@@ -7,19 +7,20 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"{{ module_path }}/internal/contexts/dummy"
+	"{{ module_path }}/internal/core/container"
 )
 
 type dummyHandlers struct {
 	dummies *dummy.Module
 }
 
-func registerDummyRoutes(routes fiber.Router, module *dummy.Module) {
-	h := dummyHandlers{dummies: module}
-	routes.Post("", h.create)
-	routes.Get("", h.list)
-	routes.Get("/:id", h.get)
-	routes.Patch("/:id", h.update)
-	routes.Delete("/:id", h.delete)
+func registerDummyRoutes(routes fiber.Router, app *container.Container) {
+	h := dummyHandlers{dummies: app.Dummy}
+	routes.Post("", {{ 'requirePermission(app, "dummies:write"), ' if authorization else '' }}h.create)
+	routes.Get("", {{ 'requirePermission(app, "dummies:read"), ' if authorization else '' }}h.list)
+	routes.Get("/:id", {{ 'requirePermission(app, "dummies:read"), ' if authorization else '' }}h.get)
+	routes.Patch("/:id", {{ 'requirePermission(app, "dummies:write"), ' if authorization else '' }}h.update)
+	routes.Delete("/:id", {{ 'requirePermission(app, "dummies:delete"), ' if authorization else '' }}h.delete)
 }
 
 func (h dummyHandlers) create(c fiber.Ctx) error {

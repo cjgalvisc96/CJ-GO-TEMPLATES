@@ -1,0 +1,15 @@
+-- Users, for authentication.
+
+CREATE TABLE "users" (
+    "id"            varchar(64) PRIMARY KEY,
+    "email"         varchar(254) NOT NULL,
+    "password_hash" varchar(255) NOT NULL,
+{%- if authorization %}
+    "role"          varchar(32)  NOT NULL,
+{%- endif %}
+    "created_at"    timestamptz  NOT NULL DEFAULT now(),
+    "updated_at"    timestamptz  NOT NULL DEFAULT now(),
+    "deleted_at"    timestamptz
+);
+CREATE UNIQUE INDEX "ix_users_email" ON "users" ("email");
+CREATE INDEX "ix_users_deleted_at" ON "users" ("deleted_at");

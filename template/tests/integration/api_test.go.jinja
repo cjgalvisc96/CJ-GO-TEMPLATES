@@ -35,6 +35,9 @@ type object = map[string]any
 type client struct {
 	server *httptest.Server
 	spec   routers.Router
+{%- if auth %}
+	token  string // sent with every request, unless empty
+{%- endif %}
 }
 
 func newClient(t *testing.T, app *container.Container) client {
@@ -51,7 +54,15 @@ func newClient(t *testing.T, app *container.Container) client {
 	require.NoError(t, document.Validate(t.Context()))
 	spec, err := gorillamux.NewRouter(document)
 	require.NoError(t, err)
+{%- if auth %}
+	c := client{server: server, spec: spec}
+	if app.Auth != nil {
+		c.token = accessToken(t, app)
+	}
+	return c
+{%- else %}
 	return client{server: server, spec: spec}
+{%- endif %}
 }
 
 type reply struct {
@@ -68,6 +79,11 @@ func (c client) send(t *testing.T, method, path, body string) reply {
 	require.NoError(t, err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Origin", "http://localhost:3000")
+{%- if auth %}
+	if c.token != "" {
+		request.Header.Set("Authorization", "Bearer "+c.token)
+	}
+{%- endif %}
 	response, err := c.server.Client().Do(request)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, response.Body.Close()) }()
@@ -129,6 +145,10 @@ func TestAnOutageIsReportedWithoutDetails(t *testing.T) {
 func TestAPanicBecomesAnInternalError(t *testing.T) {
 	t.Parallel()
 	c := newClient(t, &container.Container{Dummy: &dummy.Module{{ '{}}' }}) // no use case is wired
+{%- if auth %}
+	// Without a token the request would not get that far.
+	c.token = "any"
+{%- endif %}
 
 	status, failure := c.do(t, http.MethodGet, dummies, "")
 	assert.Equal(t, http.StatusInternalServerError, status)
@@ -255,11 +275,17 @@ func TestServeStopsGracefullyAndLimitsBodies(t *testing.T) {
 	served := make(chan error, 1)
 	go func() { served <- api.Serve(ctx, addr, api.NewRouter(app)) }()
 
+{%- if auth %}
+	token := accessToken(t, app)
+{%- endif %}
 	post := func(body string) (int, error) {
 		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+dummies, strings.NewReader(body))
 		if err != nil {
 			return 0, err
 		}
+{%- if auth %}
+		request.Header.Set("Authorization", "Bearer "+token)
+{%- endif %}
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			return 0, err

@@ -1,0 +1,106 @@
+// Package infrastructure holds the adapters of authentication: password hashing, tokens and
+// the {{ db_title }} repository.
+package infrastructure
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+
+	"{{ module_path }}/internal/contexts/shared/auth/application"
+	"{{ module_path }}/internal/contexts/shared/auth/domain"
+{%- if authorization %}
+	authorization "{{ module_path }}/internal/contexts/shared/authorization/domain"
+{%- endif %}
+	shared "{{ module_path }}/internal/contexts/shared/domain"
+)
+
+// The audience keeps the two kinds of token apart: a refresh token opens no route.
+const (
+	accessAudience  = "access"
+	refreshAudience = "refresh"
+)
+
+type claims struct {
+	jwt.RegisteredClaims
+{%- if authorization %}
+
+	Role authorization.Role `json:"role,omitempty"`
+{%- endif %}
+}
+
+// JWTService implements application.TokenService with signed JWTs (HS256): checking one needs
+// no database.
+type JWTService struct {
+	secret          []byte
+	issuer          string
+	access, refresh time.Duration
+}
+
+// NewJWTService returns a service whose tokens are valid for that long.
+func NewJWTService(secret, issuer string, access, refresh time.Duration) *JWTService {
+	return &JWTService{secret: []byte(secret), issuer: issuer, access: access, refresh: refresh}
+}
+
+// Issue implements application.TokenService.
+func (s *JWTService) Issue(user *domain.User) (application.Tokens, error) {
+	access, err := s.sign(user, accessAudience, s.access)
+	if err != nil {
+		return application.Tokens{}, err
+	}
+	refresh, err := s.sign(user, refreshAudience, s.refresh)
+	if err != nil {
+		return application.Tokens{}, err
+	}
+	return application.Tokens{Access: access, Refresh: refresh, ExpiresIn: s.access}, nil
+}
+
+// VerifyAccess implements application.TokenService.
+func (s *JWTService) VerifyAccess(token string) (domain.Principal, error) {
+	found, err := s.parse(token, accessAudience)
+	if err != nil {
+		return domain.Principal{}, err
+	}
+	return domain.Principal{UserID: domain.UserID(found.Subject){{ ', Role: found.Role' if authorization else '' }}}, nil
+}
+
+// VerifyRefresh implements application.TokenService.
+func (s *JWTService) VerifyRefresh(token string) (domain.UserID, error) {
+	found, err := s.parse(token, refreshAudience)
+	if err != nil {
+		return "", err
+	}
+	return domain.UserID(found.Subject), nil
+}
+
+func (s *JWTService) sign(user *domain.User, audience string, lifetime time.Duration) (string, error) {
+	now := time.Now()
+	content := claims{RegisteredClaims: jwt.RegisteredClaims{
+		Subject: string(user.ID), Issuer: s.issuer, Audience: jwt.ClaimStrings{audience},
+		IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(lifetime)),
+	{{ '}}' }}
+{%- if authorization %}
+	if audience == accessAudience {
+		content.Role = user.Role
+	}
+{%- endif %}
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, content).SignedString(s.secret)
+	if err != nil {
+		return "", fmt.Errorf("sign the %s token: %w", audience, err)
+	}
+	return token, nil
+}
+
+func (s *JWTService) parse(token, audience string) (claims, error) {
+	var found claims
+	_, err := jwt.ParseWithClaims(token, &found,
+		func(*jwt.Token) (any, error) { return s.secret, nil },
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithIssuer(s.issuer), jwt.WithAudience(audience), jwt.WithExpirationRequired(),
+	)
+	if err != nil || found.Subject == "" {
+		return claims{}, shared.NewUnauthenticatedError("the token is invalid or has expired")
+	}
+	return found, nil
+}

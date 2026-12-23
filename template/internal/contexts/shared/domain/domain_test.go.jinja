@@ -22,6 +22,18 @@ func TestNewIDIsUniqueAndPrefixed(t *testing.T) {
 	assert.Equal(t, first, parsed)
 }
 
+func TestAPrefixMayContainHyphens(t *testing.T) {
+	id := domain.NewID("order-item")
+	parsed, err := domain.ParseID("order-item", id)
+	require.NoError(t, err)
+	assert.Equal(t, id, parsed)
+
+	for _, other := range []string{"order-" + uuidText, "item-" + uuidText} {
+		_, err := domain.ParseID("order-item", other)
+		assert.Equal(t, domain.KindInvalid, domain.KindOf(err))
+	}
+}
+
 func TestParseIDRejectsMalformedIDs(t *testing.T) {
 	for _, raw := range []string{
 		"", "not-an-id", uuidText, "other-" + uuidText, "dummy-", "dummy-123",

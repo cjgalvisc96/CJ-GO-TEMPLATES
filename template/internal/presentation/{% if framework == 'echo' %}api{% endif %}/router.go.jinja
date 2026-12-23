@@ -33,6 +33,9 @@ func NewRouter(app *container.Container) *echo.Echo {
 {%- endif %}
 
 	v1 := router.Group(apiPrefix)
-	registerDummyRoutes(v1.Group("/dummies"), app.Dummy)
+{%- if auth %}
+	registerAuthRoutes(v1.Group("/auth"), app)
+{%- endif %}
+	registerDummyRoutes(v1.Group("/dummies"), app)
 	return router
 }

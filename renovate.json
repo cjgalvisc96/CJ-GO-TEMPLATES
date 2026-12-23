@@ -1,0 +1,65 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:best-practices"
+  ],
+  "minimumReleaseAge": "7 days",
+  "packageRules": [
+    {
+      "description": "One pull request for everything that is not a major version",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "groupName": "non-major dependencies"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Container images in the template, whose Jinja files the standard managers cannot parse",
+      "managerFilePatterns": [
+        "/^template/.+\\.jinja$/"
+      ],
+      "matchStrings": [
+        "(?:image: |FROM |--from=)(?<depName>[a-z0-9.-]+\\.[a-z]+/[a-z0-9/._-]+):(?<currentValue>v?\\d[\\w.-]*)",
+        "name: (?<depName>docker\\.io/[a-z0-9/._-]+):(?<currentValue>v?\\d[\\w.-]*)"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Actions pinned by commit in the template's workflows",
+      "managerFilePatterns": [
+        "/^template/.+\\.ya?ml(\\.jinja)?$/"
+      ],
+      "matchStrings": [
+        "uses: (?<depName>[\\w.-]+/[\\w.-]+)@(?<currentDigest>[a-f0-9]{40}) # (?<currentValue>v[\\d.]+)"
+      ],
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
+      "description": "Versions marked with a renovate comment on the line above",
+      "managerFilePatterns": [
+        "/^template/.+\\.jinja$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[^\\n]*?(?<currentValue>v?\\d+(\\.\\d+)*[\\w.-]*)(\"|\\s)"
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "The Go modules a project starts with",
+      "managerFilePatterns": [
+        "/^template/go\\.mod\\.jinja$/"
+      ],
+      "matchStrings": [
+        "\\n\\t(?<depName>[\\w.-]+\\.[a-z]+/\\S+) (?<currentValue>v\\S+)"
+      ],
+      "datasourceTemplate": "go"
+    }
+  ]
+}

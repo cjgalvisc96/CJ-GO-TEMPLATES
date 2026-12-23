@@ -2,6 +2,9 @@ package config_test
 
 import (
 	"log/slog"
+{%- if auth %}
+	"strings"
+{%- endif %}
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,6 +15,10 @@ import (
 
 func TestLoadReadsTheEnvironment(t *testing.T) {
 	t.Setenv("OWNER", "prod")
+	t.Setenv("DB_PASSWORD", "s3cret")
+{%- if auth %}
+	t.Setenv("JWT_SECRET", strings.Repeat("s", 32))
+{%- endif %}
 	t.Setenv("LOG_LEVEL", "WARN")
 	t.Setenv("API_PORT", "9000")
 
@@ -36,7 +43,29 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		})
 	}
 }
-{% if db != 'dynamo' %}
+
+func TestOnlyTheLocalEnvironmentAcceptsTheDevelopmentSecrets(t *testing.T) {
+	t.Setenv("DB_PASSWORD", "changeme")
+{%- if auth %}
+	t.Setenv("JWT_SECRET", "changeme-only-for-local-development")
+{%- endif %}
+	for _, owner := range []string{"dev", "prod"} {
+		t.Setenv("OWNER", owner)
+		_, err := config.Load()
+		require.ErrorContains(t, err, "DB_PASSWORD{{ ', JWT_SECRET' if auth else '' }}: set a real value")
+	}
+
+	t.Setenv("OWNER", "local")
+	_, err := config.Load()
+	require.NoError(t, err)
+}
+{% if auth %}
+func TestLoadRejectsAShortTokenSecret(t *testing.T) {
+	t.Setenv("JWT_SECRET", "too-short")
+	_, err := config.Load()
+	require.ErrorContains(t, err, "JWT_SECRET")
+}
+{% endif %}
 func TestDatabaseDSNEscapesCredentials(t *testing.T) {
 	cfg := config.Config{
 		DBUser: "u", DBPassword: "p@ss/word", DBHost: "h", DBPort: 1, DBName: "d",
@@ -50,7 +79,7 @@ func TestDatabaseDSNEscapesCredentials(t *testing.T) {
 	assert.Equal(t, "mongodb://u:p%40ss%2Fword@h:1/?authSource=admin", cfg.DatabaseDSN())
 {%- endif %}
 }
-{% endif %}
+
 func TestCORSOrigins(t *testing.T) {
 	assert.Equal(t, []string{"http://a", "http://b"},
 		config.Config{CORSAllowOrigins: "http://a, http://b,"}.CORSOrigins())

@@ -15,7 +15,8 @@ concurrency:
 
 # Every gate is its own job: they run in parallel and report independently, so one failure
 # never hides another. Each job runs the same Taskfile target you run locally. The
-# integration tests start their own {{ db_title }} container.
+# integration tests start their own {{ db_title }} container. Actions are pinned by commit;
+# Renovate updates them.
 jobs:
   check:
     name: {% raw %}${{ matrix.task }}{% endraw %}
@@ -33,15 +34,18 @@ jobs:
 {%- if db == 'postgres' %}
           - check:sqlc
 {%- endif %}
+          - check:sast
+          - check:security
+          - check:image
+{%- if migrations == 'atlas' %}
+          - atlas:check
+{%- endif %}
+          - docs:build
           - check:vulnerabilities
           - test:coverage
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
-      - uses: arduino/setup-task@v2
-        with:
-          version: 3.x
-          repo-token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
       - run: task {% raw %}${{ matrix.task }}{% endraw %}

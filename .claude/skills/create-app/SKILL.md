@@ -5,7 +5,7 @@ description: >-
   CJ-GO-TEMPLATES Copier template, into a new directory or a freshly created repository. Use when
   the user asks to create, generate, scaffold or bootstrap a new app/service/project from the
   template, e.g. `/create-app APP=my-app` or `/create-app APP=my-app FRAMEWORK=echo`.
-argument-hint: APP=<name> [FRAMEWORK=gin|echo|chi|fiber] [MODULE=<module path>] [GO_VERSION=1.27.5] [GIT_REPO=github|gitlab] [DB=postgres|mongo|dynamo] [DB_NAME=<name>] [DB_MIGRATION=goose|atlas] [CONTAINER=docker|podman] [OWNER=local|dev|prod] [OBSERVABILITY=simple|complete] [OBSERVABILITY_ENGINE=grafana|datadog] [DEST=<dir>] [DESCRIPTION="<text>"] [SETUP=false]
+argument-hint: APP=<name> [FRAMEWORK=gin|echo|chi|fiber] [MODULE=<module path>] [GO_VERSION=1.27.5] [GIT_REPO=github|gitlab] [DB=postgres|mongo] [DB_NAME=<name>] [DB_MIGRATION=goose|atlas] [AUTH=true|false] [AUTHORIZATION=true|false] [CONTAINER=docker|podman] [OWNER=local|dev|prod] [OBSERVABILITY=simple|complete] [OBSERVABILITY_ENGINE=grafana|datadog] [DEST=<dir>] [DESCRIPTION="<text>"] [SETUP=false]
 ---
 
 # Skill: Create an App
@@ -26,9 +26,11 @@ Arguments: `$ARGUMENTS`
 | `MODULE` | Go module path, e.g. `github.com/acme/my-app`. Default: `APP`. |
 | `GO_VERSION` | Go version, `1.26` or newer, as `1.x` or `1.x.y`. Default: `1.27.5`. |
 | `GIT_REPO` | `github` or `gitlab`: which CI pipeline is generated. Default: `gitlab`. |
-| `DB` | `postgres`, `mongo` or `dynamo`. Default: `postgres`. |
-| `DB_NAME` | Database name (lowercase letters, digits, underscores). Default: `APP` with underscores. Not used by DynamoDB. |
-| `DB_MIGRATION` | Migration tool for PostgreSQL: `goose` (hand-written SQL) or `atlas` (SQL generated from `schema.sql`, Atlas Community edition). Default: `goose`. Ignored by MongoDB and DynamoDB. |
+| `DB` | `postgres` or `mongo`. Default: `postgres`. |
+| `DB_NAME` | Database name (lowercase letters, digits, underscores). Default: `APP` with underscores. |
+| `DB_MIGRATION` | Migration tool for PostgreSQL: `goose` (hand-written SQL) or `atlas` (SQL generated from `schema.sql`, Atlas Community edition). Default: `goose`. Ignored by MongoDB. |
+| `AUTH`, `AUTH_ENGINE` | `true` or `false`: users and login; the engine is `jwt`. Default: `false`. |
+| `AUTHORIZATION`, `AUTHORIZATION_ENGINE` | `true` or `false`: what each user may do; the engine is `rbac`. Needs `AUTH=true`. Default: `false`. |
 | `CONTAINER` | `docker` or `podman`: engine used by the local stack. Default: `docker`. |
 | `OWNER` | Environment: `local`, `dev` or `prod`. Default: `local`. |
 | `OBSERVABILITY` | `simple` (HTTP traces and metrics, one dashboard) or `complete` (adds database spans, logs, a `/metrics` endpoint and more dashboards). Default: `complete`. |
@@ -78,8 +80,9 @@ uvx --from 'copier>=9.5,<10' copier copy --trust --defaults --overwrite \
   a clone whose `origin` remote is on GitHub and no `GIT_REPO` was given, suggest `github`.
 - Add `-d db=<DB>`, `-d db_name=<DB_NAME>`, `-d container=<CONTAINER>`, `-d owner=<OWNER>` and
   `-d observability=<OBSERVABILITY>` when given (lowercase). Likewise
-  `-d observability_engine=<OBSERVABILITY_ENGINE>` and `-d db_migration=<DB_MIGRATION>`.
-  Only `postgres`, `mongo` and `dynamo` exist: for any other database, say so and stop.
+  `-d observability_engine=<OBSERVABILITY_ENGINE>`, `-d db_migration=<DB_MIGRATION>`, `-d auth=…`,
+  `-d auth_engine=…`, `-d authorization=…` and `-d authorization_engine=…`.
+  Only these frameworks and databases exist: for any other, say so and stop.
 - Add `-d description="<DESCRIPTION>"` when one was given.
 - Prefix the command with `SETUP=false ` when the user asked for files only.
 - `--trust` is required: the template's post-render tasks run `go mod tidy`, seed `.env`, and — only when the destination is not already inside a git
@@ -98,10 +101,10 @@ cd <DEST> && task check:all
 
 The integration tests start a throwaway database container, so the container engine must be
 running. If it is unavailable, run the checks that need none (`task check:linter check:build
-check:deadcode check:architecture` and `task test:unit`) and say that the integration tests were not
+check:deadcode check:sast check:architecture` and `task test:unit`) and say that the integration tests were not
 run. The first run compiles the pinned tools and takes a few minutes.
 
-This runs golangci-lint, the compiler, deadcode, sqlc (PostgreSQL), the tests with the coverage
+This runs golangci-lint, the compiler, deadcode, gosec, sqlc (PostgreSQL), the tests with the coverage
 gate, and the architecture tests (it needs [Task](https://taskfile.dev/); if `task` is missing, say so instead of
 improvising the commands). If it fails, show the failing output and stop: a red gate on a freshly
 generated project is a template bug to report, not something to patch in the new project.
@@ -119,5 +122,8 @@ task                     # every task
 ```
 
 Mention that `dummy` is an example bounded context to copy, rename or delete, that the project
-carries its own agent harness (`.harness/`) and `.claude/` rules and skills
-(`add-bounded-context`, `add-use-case`).
+carries its own agent harness (`.harness/`, linked from `.claude/`) with rules, skills
+(`add-bounded-context`, `add-use-case`) and specialists (`architect`, `tester`), and that
+`task template:update` brings later template versions into it. With `OWNER=dev` or `prod`, add that
+`DB_PASSWORD` (and `JWT_SECRET` with `AUTH=true`) in `.env` must be changed first: the app refuses to
+start on the default ones.

@@ -60,5 +60,10 @@ func respondError(c fiber.Ctx, err error) error {
 		err = newStatusError(routing.Code)
 	}
 	status, body := toErrorResponse(c.Context(), err)
+{%- if auth %}
+	if status == fiber.StatusUnauthorized {
+		c.Set(challengeHeader, challenge)
+	}
+{%- endif %}
 	return c.Status(status).JSON(body)
 }

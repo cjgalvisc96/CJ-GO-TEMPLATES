@@ -6,3 +6,4 @@ docs/
 observability/
 tests/
 coverage.out
+.image.tar

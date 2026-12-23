@@ -6,19 +6,20 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"{{ module_path }}/internal/contexts/dummy"
+	"{{ module_path }}/internal/core/container"
 )
 
 type dummyHandlers struct {
 	dummies *dummy.Module
 }
 
-func registerDummyRoutes(routes *echo.Group, module *dummy.Module) {
-	h := dummyHandlers{dummies: module}
-	routes.POST("", h.create)
-	routes.GET("", h.list)
-	routes.GET("/:id", h.get)
-	routes.PATCH("/:id", h.update)
-	routes.DELETE("/:id", h.delete)
+func registerDummyRoutes(routes *echo.Group, app *container.Container) {
+	h := dummyHandlers{dummies: app.Dummy}
+	routes.POST("", h.create{{ ', requirePermission(app, "dummies:write")' if authorization else (', authenticated(app)' if auth else '') }})
+	routes.GET("", h.list{{ ', requirePermission(app, "dummies:read")' if authorization else (', authenticated(app)' if auth else '') }})
+	routes.GET("/:id", h.get{{ ', requirePermission(app, "dummies:read")' if authorization else (', authenticated(app)' if auth else '') }})
+	routes.PATCH("/:id", h.update{{ ', requirePermission(app, "dummies:write")' if authorization else (', authenticated(app)' if auth else '') }})
+	routes.DELETE("/:id", h.delete{{ ', requirePermission(app, "dummies:delete")' if authorization else (', authenticated(app)' if auth else '') }})
 }
 
 func (h dummyHandlers) create(c *echo.Context) error {

@@ -1,0 +1,20 @@
+-- name: AddUser :exec
+INSERT INTO users (id, email, password_hash{{ ', role' if authorization else '' }})
+VALUES (@id, @email, @password_hash{{ ', @role' if authorization else '' }});
+
+-- name: GetUser :one
+SELECT id, email, password_hash{{ ', role' if authorization else '' }}
+FROM users
+WHERE id = @id AND deleted_at IS NULL;
+
+-- name: GetUserByEmail :one
+SELECT id, email, password_hash{{ ', role' if authorization else '' }}
+FROM users
+WHERE email = @email AND deleted_at IS NULL;
+{%- if authorization %}
+
+-- name: SetUserRole :exec
+UPDATE users
+SET role = @role, updated_at = now()
+WHERE id = @id;
+{%- endif %}

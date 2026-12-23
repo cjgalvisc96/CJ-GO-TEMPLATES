@@ -1,0 +1,43 @@
+package domain_test
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"{{ module_path }}/internal/contexts/shared/authorization/domain"
+	shared "{{ module_path }}/internal/contexts/shared/domain"
+)
+
+func TestARoleGrantsItsPermissionsAndNoOther(t *testing.T) {
+	for _, test := range []struct {
+		role       domain.Role
+		permission string
+		granted    bool
+	}{
+		{domain.RoleAdmin, "anything:at-all", true},
+		{domain.RoleMember, "dummies:read", true},
+		{domain.RoleMember, "dummies:write", true},
+		{domain.RoleMember, "dummies:delete", false},
+		{domain.RoleMember, "*", false},
+		{"unknown", "dummies:read", false},
+		{"", "", false},
+	} {
+		err := test.role.Require(test.permission)
+		if test.granted {
+			require.NoError(t, err, "%s %s", test.role, test.permission)
+		} else {
+			assert.Equal(t, shared.KindDenied, shared.KindOf(err), "%s %s", test.role, test.permission)
+		}
+	}
+}
+
+func TestParseRole(t *testing.T) {
+	role, err := domain.ParseRole("admin")
+	require.NoError(t, err)
+	assert.Equal(t, domain.RoleAdmin, role)
+
+	_, err = domain.ParseRole("root")
+	assert.Equal(t, shared.KindInvalid, shared.KindOf(err))
+}

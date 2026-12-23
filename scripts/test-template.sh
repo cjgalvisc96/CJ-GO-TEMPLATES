@@ -8,6 +8,7 @@
 #   task test GO_VERSION=1.26      on another Go version
 #   task test OBSERVABILITY=simple     with the simple observability setup
 #   task test OBSERVABILITY_ENGINE=datadog   with Datadog instead of the Grafana stack
+#   task test AUTH=true AUTHORIZATION=true   with login and permissions
 #   task test DB_MIGRATION=atlas       with Atlas migrations instead of goose
 set -euo pipefail
 
@@ -30,6 +31,7 @@ check() {
   # app, so they must not leak into its test run.
   cd "$workdir/demo-$framework"
   env -u APP -u FRAMEWORK -u MODULE -u GO_VERSION -u GIT_REPO -u DB -u DB_NAME -u DB_MIGRATION \
+    -u AUTH -u AUTH_ENGINE -u AUTHORIZATION -u AUTHORIZATION_ENGINE \
     -u CONTAINER -u OWNER -u OBSERVABILITY -u OBSERVABILITY_ENGINE -u OUTPUT -u DEST \
     -u DESCRIPTION -u SETUP -u TEMPLATE task check:all
 }

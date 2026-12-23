@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,7 +40,7 @@ func violation(pkg, target string) string {
 
 	if rest, inContext := strings.CutPrefix(pkg, "internal/contexts/"); inContext {
 		context, layerPath, _ := strings.Cut(rest, "/")
-		layer, _, _ = strings.Cut(layerPath, "/")
+		layer = layerOf(layerPath)
 		own := "internal/contexts/" + context
 
 		switch {
@@ -74,6 +73,17 @@ func violation(pkg, target string) string {
 	return ""
 }
 
+// layerOf finds the layer in the path of a package inside its context: contexts/orders/domain, or
+// contexts/shared/auth/domain, whose module is nested in the shared kernel.
+func layerOf(layerPath string) string {
+	for element := range strings.SplitSeq(layerPath, "/") {
+		if slices.Contains([]string{"domain", "application", "infrastructure", "contracts"}, element) {
+			return element
+		}
+	}
+	return ""
+}
+
 // isThirdParty relies on the first element of a module path having a dot, unlike the
 // standard library's.
 func isThirdParty(target string) bool {
@@ -90,17 +100,17 @@ func hasAnyPrefix(target string, prefixes []string) bool {
 }
 
 func TestBoundaries(t *testing.T) {
-	root := os.DirFS(filepath.Join("..", ".."))
+	source := os.DirFS(root)
 	checked := 0
-	err := fs.WalkDir(root, "internal", func(file string, entry fs.DirEntry, err error) error {
+	err := fs.WalkDir(source, "internal", func(file string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || path.Ext(file) != ".go" || strings.HasSuffix(file, "_test.go") {
 			return err
 		}
-		source, err := fs.ReadFile(root, file)
+		content, err := fs.ReadFile(source, file)
 		if err != nil {
 			return err
 		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, source, parser.ImportsOnly)
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, content, parser.ImportsOnly)
 		if err != nil {
 			return err
 		}
@@ -143,6 +153,9 @@ func TestViolations(t *testing.T) {
 		{orders, module + "/internal/core/config", false},
 		{shared + "/domain", module + "/" + orders + "/domain", false},
 		{shared + "/contracts", module + "/" + shared + "/domain", false},
+		{shared + "/auth/domain", "github.com/golang-jwt/jwt/v5", false},
+		{shared + "/auth/application", module + "/" + shared + "/auth/infrastructure", false},
+		{shared + "/auth/infrastructure", "github.com/golang-jwt/jwt/v5", true},
 		{"internal/core/container", module + "/" + orders, true},
 		{"internal/core/config", "net/http", false},
 		{"internal/core/container", module + "/internal/presentation/api", false},

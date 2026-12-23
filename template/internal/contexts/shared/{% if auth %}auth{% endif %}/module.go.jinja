@@ -1,0 +1,42 @@
+// Package auth is authentication: registering, logging in and knowing who is calling.
+package auth
+
+import (
+	"time"
+
+	"{{ module_path }}/internal/contexts/shared/auth/application"
+	"{{ module_path }}/internal/contexts/shared/auth/infrastructure"
+	sharedinfra "{{ module_path }}/internal/contexts/shared/infrastructure"
+)
+
+// Module is the wired authentication.
+type Module struct {
+	RegisterUser  *application.RegisterUser
+	LogIn         *application.LogIn
+	RefreshTokens *application.RefreshTokens
+	GetUser       *application.GetUser
+{%- if authorization %}
+	ChangeRole    *application.ChangeRole
+{%- endif %}
+
+	Tokens application.TokenService
+}
+
+// NewModule wires authentication. Whoever knows the secret can be any user.
+func NewModule(
+	database *sharedinfra.Database, secret, issuer string, access, refresh time.Duration,
+) *Module {
+	users := infrastructure.NewUserRepository(database)
+	hasher := infrastructure.NewArgon2Hasher()
+	tokens := infrastructure.NewJWTService(secret, issuer, access, refresh)
+	return &Module{
+		RegisterUser:  application.NewRegisterUser(database, users, hasher),
+		LogIn:         application.NewLogIn(users, hasher, tokens),
+		RefreshTokens: application.NewRefreshTokens(users, tokens),
+		GetUser:       application.NewGetUser(users),
+{%- if authorization %}
+		ChangeRole:    application.NewChangeRole(database, users),
+{%- endif %}
+		Tokens:        tokens,
+	}
+}

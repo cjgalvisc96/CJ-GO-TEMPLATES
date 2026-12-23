@@ -51,9 +51,6 @@ contexts/<name>/
    `task sqlc:generate`, and implement the port with `sqlc.New(database.Querier(ctx))`.
 {%- elif db == 'mongo' %}
 3. **`infrastructure/`** — the repository, built on `Database.Collection(...)`.
-{%- else %}
-3. **`infrastructure/`** — the table name and the repository, built on `Database.Client` and
-   `Database.Table(...)`.
 {%- endif %}
 
 ### 3. Schema
@@ -65,8 +62,6 @@ the base columns of `dummies`: a prefixed id, timestamps and a soft-delete mark.
 Add the table to `migrations/schema.sql`, with the base columns of `dummies` (a prefixed id,
 timestamps and a soft-delete mark). `task atlas:diff NAME=add_<name>` then writes the migration;
 review it before committing.
-{%- elif migrations == 'init' -%}
-Add the table name to `Tables` in `internal/core/container/tables.go`; `task db:init` creates it.
 {%- else -%}
 Nothing to do: MongoDB creates the collection on first write. Create any index the context needs
 where its repository is wired.
@@ -100,6 +95,12 @@ Contexts never import each other; they talk through `contexts/shared/contracts/`
 
 Add `<name>_schemas.go` and `<name>_handlers.go` to `internal/presentation/api/`, register the
 routes in `router.go`, and describe them in `openapi.yaml`.
+{%- if authorization %} Protect every route with
+`requirePermission(app, "<name>s:read")` (or `write`, `delete`…) and grant those permissions to roles in
+`contexts/shared/authorization/domain/roles.go`.
+{%- elif auth %} Protect them as the dummies' ones are,
+with `authenticated(app)`.
+{%- endif %}
 
 ### 7. Tests
 

@@ -39,7 +39,10 @@ func NewRouter(app *container.Container) *chi.Mux {
 {%- endif %}
 
 	router.Route(apiPrefix, func(v1 chi.Router) {
-		v1.Route("/dummies", dummyRoutes(app.Dummy))
+{%- if auth %}
+		v1.Route("/auth", authRoutes(app))
+{%- endif %}
+		v1.Route("/dummies", dummyRoutes(app))
 	})
 	return router
 }
@@ -55,6 +58,11 @@ func handle(handler func(w http.ResponseWriter, r *http.Request) error) http.Han
 
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	status, body := toErrorResponse(r.Context(), err)
+{%- if auth %}
+	if status == http.StatusUnauthorized {
+		w.Header().Set(challengeHeader, challenge)
+	}
+{%- endif %}
 	writeJSON(w, r, status, body)
 }
 

@@ -23,6 +23,14 @@ func TestToErrorResponse(t *testing.T) {
 		},
 		"conflict": {domain.NewConflictError("Taken", "taken"), http.StatusConflict, ErrorResponse{"Taken", "taken"}},
 		"invalid":  {domain.NewInvalidError("Bad", "bad"), http.StatusUnprocessableEntity, ErrorResponse{"Bad", "bad"}},
+{%- if auth %}
+		"unauthenticated": {
+			domain.NewUnauthenticatedError("who?"), http.StatusUnauthorized, ErrorResponse{"Unauthenticated", "who?"},
+		},
+{%- endif %}
+{%- if authorization %}
+		"denied": {domain.NewDeniedError("no"), http.StatusForbidden, ErrorResponse{"PermissionDenied", "no"}},
+{%- endif %}
 		"other domain error": {
 			&domain.Error{Code: "Other", Message: "other"}, http.StatusBadRequest, ErrorResponse{"Other", "other"},
 		},

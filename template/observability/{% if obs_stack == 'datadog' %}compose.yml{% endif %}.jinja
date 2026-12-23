@@ -9,7 +9,7 @@ name: {{ app_name }}-observability
 
 services:
   otel-collector:
-    image: docker.io/otel/opentelemetry-collector-contrib:0.96.0
+    image: docker.io/otel/opentelemetry-collector-contrib:0.167.0
     container_name: {{ app_name }}-otel-collector
     command: ["--config=/etc/otel-collector.yaml"]
     environment:

@@ -4,13 +4,6 @@ module {{ module_path }}
 go {{ go_version }}
 
 require (
-{%- if db == 'dynamo' %}
-	github.com/aws/aws-sdk-go-v2 v1.51.2
-	github.com/aws/aws-sdk-go-v2/config v1.34.3
-	github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue v1.21.33
-	github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression v1.10.21
-	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.3
-{%- endif %}
 	github.com/caarlos0/env/v11 v11.4.2
 {%- if db == 'postgres' and complete %}
 	github.com/exaring/otelpgx v0.14.0
@@ -27,6 +20,9 @@ require (
 {%- if framework == 'fiber' %}
 	github.com/gofiber/contrib/v3/otel v1.4.1
 	github.com/gofiber/fiber/v3 v3.8.0
+{%- endif %}
+{%- if auth %}
+	github.com/golang-jwt/jwt/v5 v5.4.0
 {%- endif %}
 	github.com/google/uuid v1.6.0
 {%- if db == 'postgres' %}
@@ -49,9 +45,7 @@ require (
 {%- endif %}
 {%- if complete %}
 	go.opentelemetry.io/contrib/bridges/otelslog v0.21.1
-{%- if db == 'dynamo' %}
-	go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws v0.73.0
-{%- elif db == 'mongo' %}
+{%- if db == 'mongo' %}
 	go.opentelemetry.io/contrib/instrumentation/go.mongodb.org/mongo-driver/v2/mongo/otelmongo v0.0.0-20261217170610-e5ae06438058
 {%- endif %}
 {%- endif %}
@@ -76,6 +70,9 @@ require (
 {%- endif %}
 	go.opentelemetry.io/otel/sdk/metric v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
+{%- if auth %}
+	golang.org/x/crypto v0.62.0
+{%- endif %}
 )
 
 // Minimum version, for the fix of GO-2026-7051. `go mod tidy` drops it where it is not needed.

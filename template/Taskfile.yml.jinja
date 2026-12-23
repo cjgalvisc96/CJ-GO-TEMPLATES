@@ -2,19 +2,35 @@ version: "3"
 
 vars:
   # Pinned tools. `go run` builds each one once and caches it, so nothing needs installing.
+  # renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
   GOLANGCI: "go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0"
+  # renovate: datasource=go depName=golang.org/x/tools
   DEADCODE: "go run golang.org/x/tools/cmd/deadcode@v0.54.0"
+  # renovate: datasource=go depName=golang.org/x/vuln
   GOVULNCHECK: "go run golang.org/x/vuln/cmd/govulncheck@v1.11.0"
+  # renovate: datasource=go depName=github.com/air-verse/air
   AIR: "go run github.com/air-verse/air@v1.68.0"
 {%- if db == 'postgres' %}
+  # renovate: datasource=go depName=github.com/sqlc-dev/sqlc
   SQLC: "go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1"
 {%- endif %}
 {%- if migrations == 'goose' %}
+  # renovate: datasource=go depName=github.com/pressly/goose/v3
   GOOSE: "go run github.com/pressly/goose/v3/cmd/goose@v3.30.2"
 {%- endif %}
+  # renovate: datasource=go depName=github.com/securego/gosec/v2
+  GOSEC: "go run github.com/securego/gosec/v2/cmd/gosec@v2.31.0"
+  COPIER: "uvx --from 'copier>=9.19,<10' copier"
+  # renovate: datasource=docker depName=docker.io/squidfunk/mkdocs-material
+  MKDOCS_VERSION: "9"
   COVERAGE_MIN: "95"
   CONTAINER: "{{ container }}"
   COMPOSE: "{{ container }} compose"
+  # One scanner for dependencies, secrets, the image and its build file.
+  # renovate: datasource=docker depName=docker.io/aquasec/trivy
+  TRIVY_VERSION: "0.77.0"
+  TRIVY: "{% raw %}{{.CONTAINER}} run --rm -v trivy-cache:/root/.cache -v $PWD:/src:ro -w /src docker.io/aquasec/trivy:{{.TRIVY_VERSION}}{% endraw %}"
+  TRIVY_FLAGS: "--quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1"
   HOST_API_PORT: '{% raw %}{{.HOST_API_PORT | default "8000"}}{% endraw %}'
 {%- if observability_engine == 'datadog' %}
   # DD_SIMULATE=true swaps Datadog for a local fake intake, so no API key is needed.
@@ -25,9 +41,18 @@ vars:
 {%- endif %}
 {%- if migrations == 'atlas' %}
   # The Community edition (Apache 2.0).
-  ATLAS_IMAGE: "docker.io/arigaio/atlas:latest-community"
+  # renovate: datasource=docker depName=docker.io/arigaio/atlas
+  ATLAS_VERSION: "1.4.8-community"
+  ATLAS_IMAGE: "docker.io/arigaio/atlas:{% raw %}{{.ATLAS_VERSION}}{% endraw %}"
   # Expanded by the shell from .env when a task runs.
   ATLAS_URL: "postgres://$DB_USER:$DB_PASSWORD@db:5432/$DB_NAME?sslmode=disable"
+{%- endif %}
+{%- if auth %}
+  # Shell: registers a throwaway user, logs in and leaves the header with the token in $auth.
+  LOG_IN: |
+    user="{\"email\":\"check-$(date +%s)$RANDOM@example.com\",\"password\":\"only-for-this-check\"}"
+    curl -fsS -o /dev/null -X POST "$api/auth/register" -H 'content-type: application/json' -d "$user"
+    auth="authorization: Bearer $(curl -fsS -X POST "$api/auth/token" -H 'content-type: application/json' -d "$user" | grep -o '"access_token": *"[^"]*"' | cut -d'"' -f4)"
 {%- endif %}
 
 {% if container == 'podman' -%}
@@ -46,6 +71,7 @@ silent: true
 tasks:
   default:
     desc: List available tasks
+    aliases: [help]
     cmds:
       - task --list-all
 
@@ -70,9 +96,9 @@ tasks:
 
   # --- Quality gates -----------------------------------------------------------
   check:linter:
-    desc: Lint and verify formatting (golangci-lint)
+    desc: Lint and verify formatting (golangci-lint; PATHS=./internal/core/... for a part)
     cmds:
-      - "{% raw %}{{.GOLANGCI}}{% endraw %} run --allow-serial-runners"
+      - "{% raw %}{{.GOLANGCI}} run --allow-serial-runners {{.PATHS}}{% endraw %}"
 
   check:build:
     desc: Compile every package, tests included, and verify that go.mod is tidy
@@ -100,17 +126,36 @@ tasks:
       - "{% raw %}{{.SQLC}}{% endraw %} diff"
 {%- endif %}
 
+  check:sast:
+    desc: Look for insecure Go code — injection, weak crypto, unsafe calls (gosec)
+    cmds:
+      - "{% raw %}{{.GOSEC}}{% endraw %} -quiet -exclude-generated ./..."
+
+  check:security:
+    desc: Scan dependencies for known vulnerabilities, and the files for secrets and misconfiguration (trivy)
+    cmds:
+      - "{% raw %}{{.TRIVY}} fs {{.TRIVY_FLAGS}}{% endraw %} --scanners vuln,secret,misconfig --skip-dirs .go --skip-files .env ."
+
+  check:image:
+    desc: Build the production image and scan it (trivy)
+    cmds:
+      - defer: rm -f .image.tar
+      - "{% raw %}{{.CONTAINER}}{% endraw %} build --file {{ container_file }} --target prod --tag local/{{ app_name }}:prod ."
+      - "{% raw %}{{.CONTAINER}}{% endraw %} save --output .image.tar local/{{ app_name }}:prod"
+      - "{% raw %}{{.TRIVY}} image {{.TRIVY_FLAGS}}{% endraw %} --scanners vuln --input .image.tar"
+
   check:vulnerabilities:
     desc: Look for known vulnerabilities in the code this service calls (govulncheck, needs network)
     cmds:
       - "{% raw %}{{.GOVULNCHECK}}{% endraw %} ./..."
 
   check:all:
-    desc: Run every gate — lint, build, dead code, {{ 'generated SQL, ' if db == 'postgres' }}tests + coverage, architecture
+    desc: Run every gate — lint, build, dead code, insecure code, {{ 'generated SQL, ' if db == 'postgres' }}tests + coverage, architecture
     cmds:
       - task: check:linter
       - task: check:build
       - task: check:deadcode
+      - task: check:sast
 {%- if db == 'postgres' %}
       - task: check:sqlc
 {%- endif %}
@@ -200,8 +245,10 @@ tasks:
       - echo "API is up → http://localhost:{% raw %}{{.HOST_API_PORT}}{% endraw %}  (logs — task {{ container }}:logs)"
 
   {{ container }}:down:
-    desc: Stop and remove the containers (keeps the database volume)
+    desc: Stop and remove the containers, the observability stack included (keeps the volumes)
     cmds:
+      # First, because it uses the network that the main stack owns.
+      - "{% raw %}{{.OBS_COMPOSE}}{% endraw %} down 2>/dev/null || true"
       - "{% raw %}{{.COMPOSE}}{% endraw %} down"
 
   {{ container }}:logs:
@@ -215,15 +262,20 @@ tasks:
       - "{% raw %}{{.COMPOSE}}{% endraw %} exec app /bin/sh"
 
   {{ container }}:smoke:
-    desc: Verify the running stack — /health 200 (database ok) and a dummies round-trip
+    desc: Verify the running stack — /health 200 (database ok){{ ', a login' if auth else '' }} and a dummies round-trip
     cmds:
       - |
         set -e
         base="http://localhost:{% raw %}{{.HOST_API_PORT}}{% endraw %}"
         echo "GET /health";  curl -fsS "$base/health"; echo
+        api="$base/api/v1"
+{%- if auth %}
+        echo "POST /api/v1/auth/register and /token"
+        {% raw %}{{.LOG_IN}}{% endraw %}
+{%- endif %}
         echo "POST /api/v1/dummies"
-        curl -fsS -X POST "$base/api/v1/dummies" -H 'content-type: application/json' -d '{"name":"smoke"}'; echo
-        echo "GET /api/v1/dummies"; curl -fsS "$base/api/v1/dummies?limit=1"; echo
+        curl -fsS -X POST "$api/dummies"{{ ' -H "$auth"' if auth else '' }} -H 'content-type: application/json' -d '{"name":"smoke"}'; echo
+        echo "GET /api/v1/dummies"; curl -fsS{{ ' -H "$auth"' if auth else '' }} "$api/dummies?limit=1"; echo
         echo "Stack is healthy."
 
   {{ container }}:prune:
@@ -231,6 +283,16 @@ tasks:
     cmds:
       - "{% raw %}{{.OBS_COMPOSE}}{% endraw %} down -v --remove-orphans 2>/dev/null || true"
       - "{% raw %}{{.COMPOSE}}{% endraw %} down -v --remove-orphans --rmi local"
+{%- if authorization %}
+
+  # --- Users -------------------------------------------------------------------
+  auth:role:
+    desc: Give a registered user a role in the running stack (EMAIL=ana@example.com ROLE=admin)
+    requires:
+      vars: [EMAIL, ROLE]
+    cmds:
+      - '{% raw %}{{.COMPOSE}} exec app go run -buildvcs=false ./cmd/change-role "{{.EMAIL}}" "{{.ROLE}}"{% endraw %}'
+{%- endif %}
 {%- if migrations == 'goose' %}
 
   # --- Migrations (goose) ------------------------------------------------------
@@ -298,6 +360,17 @@ tasks:
           --dev-url "postgres://postgres:dev@localhost:5432/postgres?sslmode=disable"
       - echo "Review the new file under migrations/versions/ before committing."
 
+  atlas:check:
+    desc: Fail when migrations/schema.sql has changes that no migration covers
+    cmds:
+      - |
+        before=$(ls migrations/versions | wc -l)
+        task atlas:diff NAME=uncovered_change
+        [ "$(ls migrations/versions | wc -l)" = "$before" ] || {
+          echo "schema.sql has changes that no migration covers: review and commit the one just generated."
+          exit 1
+        }
+
   atlas:new:
     desc: Create a new empty versioned migration to hand-edit (NAME=add_something)
     deps: [{{ container }}:_check]
@@ -316,13 +389,6 @@ tasks:
       - |
         {% raw %}{{.CONTAINER}}{% endraw %} run --rm --user "$(id -u):$(id -g)" -v "$PWD/migrations:/work" -w /work {% raw %}{{.ATLAS_IMAGE}}{% endraw %} \
           migrate hash --dir file://versions
-{%- elif migrations == 'init' %}
-
-  # --- Tables ------------------------------------------------------------------
-  db:init:
-    desc: Create the missing DynamoDB tables on the endpoint configured in .env
-    cmds:
-      - go run ./cmd/db-init
 {%- endif %}
 
   # --- Observability -----------------------------------------------------------
@@ -357,16 +423,20 @@ tasks:
           echo "The simulated Datadog is not running. In .env keep OBSERVABILITY_ENABLE=true and DD_SIMULATE=true, then run — task {{ container }}:up"
           exit 1
         }
-        # Create, read and delete a dummy: that produces traces, metrics and log lines.
-        base="http://localhost:{% raw %}{{.HOST_API_PORT}}{% endraw %}/api/v1/dummies"
-        id=$(curl -fsS -X POST "$base" -H 'content-type: application/json' -d '{"name":"observability-check"}' | grep -o '"id": *"[^"]*"' | cut -d'"' -f4)
+        # Create, read and update a dummy: that produces traces, metrics and log lines.
+        api="http://localhost:{% raw %}{{.HOST_API_PORT}}{% endraw %}/api/v1"
+        base="$api/dummies"
+{%- if auth %}
+        {% raw %}{{.LOG_IN}}{% endraw %}
+{%- endif %}
+        id=$(curl -fsS -X POST "$base"{{ ' -H "$auth"' if auth else '' }} -H 'content-type: application/json' -d '{"name":"observability-check"}' | grep -o '"id": *"[^"]*"' | cut -d'"' -f4)
         [ -n "$id" ] || {
           echo "The API is not answering on $base — task {{ container }}:up"
           exit 1
         }
-        curl -fsS -o /dev/null "$base/$id"
-        curl -fsS -o /dev/null -X DELETE "$base/$id"
-        echo "Sent a create / read / delete round-trip; waiting for it to arrive (up to 90 s)…"
+        curl -fsS -o /dev/null{{ ' -H "$auth"' if auth else '' }} "$base/$id"
+        curl -fsS -o /dev/null -X PATCH{{ ' -H "$auth"' if auth else '' }} "$base/$id" -H 'content-type: application/json' -d '{"description":"checked"}'
+        echo "Sent a create / read / update round-trip; waiting for it to arrive (up to 90 s)…"
         signals="Traces:/api/v0.2/traces Metrics:/api/v2/series{{ ' Logs:/api/v2/logs' if observability == 'complete' else '' }}"
         for attempt in $(seq 1 18); do
           stats=$(curl -fs "$intake/routestats"); report=""; missing=0
@@ -390,15 +460,32 @@ tasks:
         echo "Everything Datadog needs is arriving. Payloads — $intake/payloads?endpoint=<route>"
 {%- endif %}
 
+  # --- Template ----------------------------------------------------------------
+  # Copier, the template engine, runs with uv: https://docs.astral.sh/uv/
+  template:check:
+    desc: Tell whether a newer version of the template this project came from exists
+    cmds:
+      - "{% raw %}{{.COPIER}}{% endraw %} check-update"
+
+  template:update:
+    desc: Bring the project up to the latest template version, keeping local changes (VERSION=v1.2.0 for one)
+    preconditions:
+      - sh: test -z "$(git status --porcelain)"
+        msg: "Commit or stash your changes first, so the update can be reviewed on its own."
+    cmds:
+      - "{% raw %}{{.COPIER}} update --trust --defaults{{if .VERSION}} --vcs-ref {{.VERSION}}{{end}}{% endraw %}"
+      - go mod tidy
+      - echo "Review with git diff, resolve any conflict markers, run — task check:all — and commit."
+
   # --- Documentation -----------------------------------------------------------
   docs:serve:
     desc: Serve the documentation site on http://127.0.0.1:8001
     deps: [{{ container }}:_check]
     cmds:
-      - "{% raw %}{{.CONTAINER}}{% endraw %} run --rm -it -p 127.0.0.1:8001:8000 -v \"$PWD:/docs:ro\" docker.io/squidfunk/mkdocs-material:9"
+      - "{% raw %}{{.CONTAINER}}{% endraw %} run --rm -it -p 127.0.0.1:8001:8000 -v \"$PWD:/docs:ro\" docker.io/squidfunk/mkdocs-material:{% raw %}{{.MKDOCS_VERSION}}{% endraw %}"
 
   docs:build:
     desc: Build the documentation site into ./site (fails on broken links)
     deps: [{{ container }}:_check]
     cmds:
-      - "{% raw %}{{.CONTAINER}}{% endraw %} run --rm --user \"$(id -u):$(id -g)\" -v \"$PWD:/docs\" docker.io/squidfunk/mkdocs-material:9 build --strict"
+      - "{% raw %}{{.CONTAINER}}{% endraw %} run --rm --user \"$(id -u):$(id -g)\" -v \"$PWD:/docs\" docker.io/squidfunk/mkdocs-material:{% raw %}{{.MKDOCS_VERSION}}{% endraw %} build --strict"

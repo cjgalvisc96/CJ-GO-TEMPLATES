@@ -14,6 +14,8 @@ workflow:
 variables:
   GOMODCACHE: $CI_PROJECT_DIR/.go/mod
   GOCACHE: $CI_PROJECT_DIR/.go/build
+  # renovate: datasource=go depName=github.com/go-task/task/v3
+  TASK_VERSION: "v3.55.0"
 
 default:
   image: golang:{{ go_version }}
@@ -26,7 +28,7 @@ default:
     paths:
       - .go
   before_script:
-    - go install github.com/go-task/task/v3/cmd/task@v3.55.0
+    - go install github.com/go-task/task/v3/cmd/task@$TASK_VERSION
 
 lint:
   stage: check
@@ -55,6 +57,33 @@ sqlc:
     - task check:sqlc
 {%- endif %}
 
+sast:
+  stage: check
+  script:
+    - task check:sast
+
+docs:
+  stage: check
+  image:
+    name: docker.io/squidfunk/mkdocs-material:9
+    entrypoint: [""]
+  cache: []
+  before_script: []
+  script:
+    - mkdocs build --strict
+
+# The same scan as `task check:security`, on the scanner's own image. (`task check:image`
+# needs a container engine, which shared runners do not offer without extra privileges.)
+security:
+  stage: check
+  image:
+    name: docker.io/aquasec/trivy:0.77.0
+    entrypoint: [""]
+  cache: []
+  before_script: []
+  script:
+    - trivy fs --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --scanners vuln,secret,misconfig .
+
 vulnerabilities:
   stage: check
   # A vulnerability published today must not block an unrelated change.
@@ -80,11 +109,6 @@ tests:
     MONGO_INITDB_ROOT_USERNAME: test
     MONGO_INITDB_ROOT_PASSWORD: test
     TEST_DATABASE_URL: mongodb://db:27017
-{%- else %}
-    - name: amazon/dynamodb-local:latest
-      alias: db
-  variables:
-    TEST_DATABASE_URL: http://db:8000
 {%- endif %}
   script:
     - task test:coverage

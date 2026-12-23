@@ -2,6 +2,7 @@
 
 # --- Tools: independent of the project, so its layers are built once ---------
 FROM docker.io/library/golang:{{ go_version }}-alpine AS tools
+# renovate: datasource=go depName=github.com/air-verse/air
 RUN CGO_ENABLED=0 go install github.com/air-verse/air@v1.68.0
 
 # --- Base: the Go toolchain and the modules (cached on go.sum) ---------------
@@ -28,5 +29,6 @@ RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o /out/ .
 # --- Prod: nothing but the binaries, as a non-root user ----------------------
 FROM gcr.io/distroless/static-debian12:nonroot AS prod
 COPY --from=builder /out/ /usr/local/bin/
+USER nonroot
 EXPOSE 8000
 CMD ["api"]

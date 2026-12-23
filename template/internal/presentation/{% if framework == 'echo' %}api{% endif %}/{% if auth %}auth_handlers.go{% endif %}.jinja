@@ -1,0 +1,96 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/labstack/echo/v5"
+
+	"{{ module_path }}/internal/contexts/shared/auth"
+	"{{ module_path }}/internal/core/container"
+)
+
+type authHandlers struct {
+	auth *auth.Module
+}
+
+func registerAuthRoutes(routes *echo.Group, app *container.Container) {
+	h := authHandlers{auth: app.Auth}
+	routes.POST("/register", h.register)
+	routes.POST("/token", h.logIn)
+	routes.POST("/refresh", h.refresh)
+	routes.GET("/me", h.me, authenticated(app))
+}
+
+// authenticated lets through only requests with a valid access token.
+func authenticated(app *container.Container) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			ctx, err := authenticate(c.Request().Context(), app, c.Request().Header.Get("Authorization"))
+			if err != nil {
+				return err
+			}
+			c.SetRequest(c.Request().WithContext(ctx))
+			return next(c)
+		}
+	}
+}
+{%- if authorization %}
+
+// requirePermission lets through only users whose role grants the permission.
+func requirePermission(app *container.Container, permission string) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			ctx, err := authorize(c.Request().Context(), app, c.Request().Header.Get("Authorization"), permission)
+			if err != nil {
+				return err
+			}
+			c.SetRequest(c.Request().WithContext(ctx))
+			return next(c)
+		}
+	}
+}
+{%- endif %}
+
+func (h authHandlers) register(c *echo.Context) error {
+	payload, err := decode[registerRequest](c.Request().Body)
+	if err != nil {
+		return err
+	}
+	output, err := h.auth.RegisterUser.Execute(c.Request().Context(), payload.toInput())
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusCreated, newUserResponse(output))
+}
+
+func (h authHandlers) logIn(c *echo.Context) error {
+	payload, err := decode[logInRequest](c.Request().Body)
+	if err != nil {
+		return err
+	}
+	output, err := h.auth.LogIn.Execute(c.Request().Context(), payload.toInput())
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, newTokenResponse(output))
+}
+
+func (h authHandlers) refresh(c *echo.Context) error {
+	payload, err := decode[refreshRequest](c.Request().Body)
+	if err != nil {
+		return err
+	}
+	output, err := h.auth.RefreshTokens.Execute(c.Request().Context(), payload.RefreshToken)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, newTokenResponse(output))
+}
+
+func (h authHandlers) me(c *echo.Context) error {
+	output, err := h.auth.GetUser.Execute(c.Request().Context(), principalOf(c.Request().Context()).UserID)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, newUserResponse(output))
+}

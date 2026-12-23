@@ -1,0 +1,46 @@
+// Package domain says what each role may do (role-based access control): a user has one
+// role, and the role has the permissions.
+package domain
+
+import (
+	"fmt"
+	"slices"
+
+	"{{ module_path }}/internal/contexts/shared/domain"
+)
+
+// Role is what a user is in the application.
+type Role string
+
+// The roles.
+const (
+	RoleAdmin  Role = "admin"
+	RoleMember Role = "member" // what a new user gets
+)
+
+const everything = "*"
+
+// A permission is "<what>:<action>". This is the single place that says who may do what: add
+// the permissions of a new bounded context here.
+var permissions = map[Role][]string{
+	RoleAdmin:  {everything},
+	RoleMember: {"dummies:read", "dummies:write"},
+}
+
+// ParseRole validates a role that comes from outside.
+func ParseRole(raw string) (Role, error) {
+	role := Role(raw)
+	if _, known := permissions[role]; !known {
+		return "", domain.NewInvalidError("InvalidRole", fmt.Sprintf("invalid role: %q", raw))
+	}
+	return role, nil
+}
+
+// Require returns a denied error unless the role grants the permission.
+func (r Role) Require(permission string) error {
+	granted := permissions[r]
+	if slices.Contains(granted, everything) || slices.Contains(granted, permission) {
+		return nil
+	}
+	return domain.NewDeniedError(fmt.Sprintf("the role %q does not grant %q", r, permission))
+}

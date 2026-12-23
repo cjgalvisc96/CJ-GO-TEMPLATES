@@ -5,6 +5,9 @@
 _min_copier_version: "9.5.0"
 _subdirectory: template
 _templates_suffix: .jinja
+# Each project records its answers and the template version it came from, which is what lets
+# `task template:update` bring later versions of this template into it.
+_answers_file: .copier-answers.yml
 # .claude/ and CLAUDE.md are symlinks into .harness/ and must stay links.
 _preserve_symlinks: true
 
@@ -87,12 +90,11 @@ db:
   choices:
     PostgreSQL: postgres
     MongoDB: mongo
-    Amazon DynamoDB: dynamo
   default: postgres
 
 db_name:
   type: str
-  help: Database name (not used by DynamoDB)
+  help: Database name
   default: "{{ snake_name }}"
   validator: >-
     {% if not (db_name | regex_search('^[a-z][a-z0-9_]*$')) %}
@@ -108,6 +110,33 @@ db_migration:
     Goose: goose
     Atlas: atlas
   default: goose
+
+auth:
+  type: bool
+  help: Authentication — users, registration, login and the check of who is calling
+  default: false
+
+auth_engine:
+  type: str
+  help: How a user proves who they are on each request
+  choices:
+    JWT (signed access and refresh tokens): jwt
+  default: jwt
+  when: "{{ auth }}"
+
+authorization:
+  type: bool
+  help: Authorization — what each user may do
+  default: false
+  when: "{{ auth }}"
+
+authorization_engine:
+  type: str
+  help: How permissions are given
+  choices:
+    RBAC (roles with permissions): rbac
+  default: rbac
+  when: "{{ authorization }}"
 
 container:
   type: str
@@ -163,19 +192,19 @@ description:
 db_title:
   type: str
   when: false
-  default: "{{ {'postgres': 'PostgreSQL', 'mongo': 'MongoDB', 'dynamo': 'DynamoDB'}[db] }}"
+  default: "{{ {'postgres': 'PostgreSQL', 'mongo': 'MongoDB'}[db] }}"
 
 db_port:
   type: str
   when: false
-  default: "{{ {'postgres': '5432', 'mongo': '27017', 'dynamo': '8000'}[db] }}"
+  default: "{{ {'postgres': '5432', 'mongo': '27017'}[db] }}"
 
 # How the schema reaches the database: goose or Atlas migrations (PostgreSQL, chosen with
-# db_migration), a table-creation command, or nothing at all.
+# db_migration), or nothing at all.
 migrations:
   type: str
   when: false
-  default: "{{ {'postgres': db_migration, 'mongo': 'none', 'dynamo': 'init'}[db] }}"
+  default: "{{ {'postgres': db_migration, 'mongo': 'none'}[db] }}"
 
 # Which local stack `observability/` holds: datadog, or the simple/complete Grafana one.
 obs_stack:

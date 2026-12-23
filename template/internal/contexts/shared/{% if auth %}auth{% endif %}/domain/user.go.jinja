@@ -1,0 +1,94 @@
+// Package domain holds the user and what identifies one.
+package domain
+
+import (
+	"context"
+	"regexp"
+	"strings"
+{% if authorization %}
+	authorization "{{ module_path }}/internal/contexts/shared/authorization/domain"
+{%- endif %}
+	"{{ module_path }}/internal/contexts/shared/domain"
+)
+
+const (
+	idPrefix       = "user"
+	maxEmailLength = 254
+)
+
+var emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+
+var (
+	// ErrInvalidEmail is returned for something that is not an email address.
+	ErrInvalidEmail = domain.NewInvalidError("InvalidEmail", "invalid email address")
+	// ErrEmailTaken is returned when the address belongs to a registered user.
+	ErrEmailTaken = domain.NewConflictError("EmailAlreadyRegistered", "this email address is already registered")
+)
+
+// UserID identifies a User: `user-<uuid>`.
+type UserID string
+
+// ParseUserID validates an id that comes from outside.
+func ParseUserID(raw string) (UserID, error) {
+	id, err := domain.ParseID(idPrefix, raw)
+	return UserID(id), err
+}
+
+// User is somebody who can log in.
+type User struct {
+	ID           UserID
+	Email        string
+	PasswordHash string
+{%- if authorization %}
+	Role         authorization.Role
+{%- endif %}
+}
+
+// NewUser creates a user{{ ', who starts as a member' if authorization else '' }}.
+func NewUser(email, passwordHash string) (*User, error) {
+	email, err := NormaliseEmail(email)
+	if err != nil {
+		return nil, err
+	}
+	return &User{
+		ID: UserID(domain.NewID(idPrefix)), Email: email, PasswordHash: passwordHash,
+{%- if authorization %}
+		Role: authorization.RoleMember,
+{%- endif %}
+	}, nil
+}
+
+// NormaliseEmail returns one spelling per address, so nobody registers twice by changing its case.
+func NormaliseEmail(email string) (string, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if len(email) > maxEmailLength || !emailPattern.MatchString(email) {
+		return "", ErrInvalidEmail
+	}
+	return email, nil
+}
+
+// Principal is who makes a request, as its access token says.
+type Principal struct {
+	UserID UserID
+{%- if authorization %}
+	Role   authorization.Role
+{%- endif %}
+}
+
+// UserRepository is the port that persists users.
+type UserRepository interface {
+	// Add returns ErrEmailTaken when the address is registered.
+	Add(ctx context.Context, user *User) error
+	// Get returns a not-found error when there is no such user.
+	Get(ctx context.Context, id UserID) (*User, error)
+	// GetByEmail returns a not-found error when there is no such user.
+	GetByEmail(ctx context.Context, email string) (*User, error)
+{%- if authorization %}
+	SetRole(ctx context.Context, user *User) error
+{%- endif %}
+}
+
+// NewUserNotFoundError reports that there is no such user.
+func NewUserNotFoundError(idOrEmail string) error {
+	return domain.NewNotFoundError("User", idOrEmail)
+}

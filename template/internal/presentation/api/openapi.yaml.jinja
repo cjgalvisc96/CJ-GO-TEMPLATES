@@ -34,10 +34,75 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Health"}
+{%- if auth %}
+  /api/v1/auth/register:
+    post:
+      tags: [auth]
+      summary: Create a user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Register"}
+      responses:
+        "201":
+          description: The new user
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/User"}
+        default: {$ref: "#/components/responses/Error"}
+  /api/v1/auth/token:
+    post:
+      tags: [auth]
+      summary: Log in
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/LogIn"}
+      responses:
+        "200":
+          description: An access token and a refresh token
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Tokens"}
+        default: {$ref: "#/components/responses/Error"}
+  /api/v1/auth/refresh:
+    post:
+      tags: [auth]
+      summary: Trade the refresh token for new tokens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Refresh"}
+      responses:
+        "200":
+          description: An access token and a refresh token
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Tokens"}
+        default: {$ref: "#/components/responses/Error"}
+  /api/v1/auth/me:
+    get:
+      tags: [auth]
+      summary: Who is calling
+      security: [{accessToken: []}]
+      responses:
+        "200":
+          description: The user behind the token
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/User"}
+        default: {$ref: "#/components/responses/Error"}
+{%- endif %}
   /api/v1/dummies:
     post:
       tags: [dummies]
       summary: Create a dummy
+{%- if auth %}
+      security: [{accessToken: []}]
+{%- endif %}
       requestBody:
         required: true
         content:
@@ -53,6 +118,9 @@ paths:
     get:
       tags: [dummies]
       summary: List dummies, oldest first
+{%- if auth %}
+      security: [{accessToken: []}]
+{%- endif %}
       parameters:
         - name: limit
           in: query
@@ -77,6 +145,9 @@ paths:
     get:
       tags: [dummies]
       summary: Get one dummy
+{%- if auth %}
+      security: [{accessToken: []}]
+{%- endif %}
       responses:
         "200":
           description: The dummy
@@ -87,6 +158,9 @@ paths:
     patch:
       tags: [dummies]
       summary: Update a dummy
+{%- if auth %}
+      security: [{accessToken: []}]
+{%- endif %}
       requestBody:
         required: true
         content:
@@ -102,18 +176,67 @@ paths:
     delete:
       tags: [dummies]
       summary: Soft-delete a dummy
+{%- if auth %}
+      security: [{accessToken: []}]
+{%- endif %}
       responses:
         "204":
           description: Deleted
         default: {$ref: "#/components/responses/Error"}
 components:
+{%- if auth %}
+  securitySchemes:
+    accessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: The access token of `POST /api/v1/auth/token`
+{%- endif %}
   responses:
     Error:
-      description: Malformed (400), missing (404), conflicting (409) or invalid (422) request
+      description: Malformed (400){{ ', unauthenticated (401)' if auth else '' }}{{ ', denied (403)' if authorization else '' }}, missing (404), conflicting (409) or invalid (422) request
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
   schemas:
+{%- if auth %}
+    Register:
+      type: object
+      required: [email, password]
+      properties:
+        email: {type: string, maxLength: 254, example: ana@example.com}
+        password: {type: string, minLength: 12, maxLength: 128}
+    LogIn:
+      type: object
+      required: [email, password]
+      properties:
+        email: {type: string, maxLength: 254, example: ana@example.com}
+        password: {type: string, maxLength: 128}
+    Refresh:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token: {type: string}
+    Tokens:
+      type: object
+      additionalProperties: false
+      required: [access_token, refresh_token, token_type, expires_in]
+      properties:
+        access_token: {type: string}
+        refresh_token: {type: string}
+        token_type: {type: string, enum: [bearer]}
+        expires_in: {type: integer, description: Seconds the access token lasts}
+    User:
+      type: object
+      additionalProperties: false
+      required: [id, email{{ ', role' if authorization else '' }}]
+      properties:
+        id: {type: string, example: user-3f2a9c1e-5b7d-4e8a-9c0b-1d2e3f4a5b6c}
+        email: {type: string}
+{%- if authorization %}
+        role: {type: string, enum: [admin, member]}
+{%- endif %}
+{%- endif %}
     CreateDummy:
       type: object
       required: [name]

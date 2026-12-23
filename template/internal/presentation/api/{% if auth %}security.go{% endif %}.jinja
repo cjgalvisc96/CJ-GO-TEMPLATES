@@ -1,0 +1,50 @@
+package api
+
+import (
+	"context"
+	"strings"
+
+	auth "{{ module_path }}/internal/contexts/shared/auth/domain"
+	"{{ module_path }}/internal/contexts/shared/domain"
+	"{{ module_path }}/internal/core/container"
+)
+
+// Every answer 401 carries it, as HTTP asks.
+const (
+	challengeHeader = "WWW-Authenticate"
+	challenge       = "Bearer"
+)
+
+type principalKey struct{}
+
+// authenticate checks the Authorization header and returns a context that carries the caller.
+func authenticate(ctx context.Context, app *container.Container, header string) (context.Context, error) {
+	scheme, token, _ := strings.Cut(header, " ")
+	if !strings.EqualFold(scheme, challenge) {
+		return ctx, domain.NewUnauthenticatedError("this route needs an access token")
+	}
+	principal, err := app.Auth.Tokens.VerifyAccess(token)
+	if err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, principalKey{}, principal), nil
+}
+{%- if authorization %}
+
+// authorize is authenticate for a route that also needs a permission.
+func authorize(
+	ctx context.Context, app *container.Container, header, permission string,
+) (context.Context, error) {
+	ctx, err := authenticate(ctx, app, header)
+	if err != nil {
+		return ctx, err
+	}
+	return ctx, principalOf(ctx).Role.Require(permission)
+}
+{%- endif %}
+
+// principalOf returns the caller. Call it only behind a middleware that authenticates.
+func principalOf(ctx context.Context) auth.Principal {
+	principal, _ := ctx.Value(principalKey{}).(auth.Principal)
+	return principal
+}

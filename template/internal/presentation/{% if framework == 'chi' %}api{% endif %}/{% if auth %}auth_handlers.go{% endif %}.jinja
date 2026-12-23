@@ -1,0 +1,105 @@
+package api
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"{{ module_path }}/internal/contexts/shared/auth"
+	"{{ module_path }}/internal/core/container"
+)
+
+type authHandlers struct {
+	auth *auth.Module
+}
+
+func authRoutes(app *container.Container) func(chi.Router) {
+	h := authHandlers{auth: app.Auth}
+	return func(routes chi.Router) {
+		routes.Post("/register", handle(h.register))
+		routes.Post("/token", handle(h.logIn))
+		routes.Post("/refresh", handle(h.refresh))
+		routes.With(authenticated(app)).Get("/me", handle(h.me))
+	}
+}
+
+// guard lets a request through with the context that check returns for its Authorization header.
+func guard(
+	check func(ctx context.Context, header string) (context.Context, error),
+) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return handle(func(w http.ResponseWriter, r *http.Request) error {
+			ctx, err := check(r.Context(), r.Header.Get("Authorization"))
+			if err != nil {
+				return err
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return nil
+		})
+	}
+}
+
+// authenticated lets through only requests with a valid access token.
+func authenticated(app *container.Container) func(http.Handler) http.Handler {
+	return guard(func(ctx context.Context, header string) (context.Context, error) {
+		return authenticate(ctx, app, header)
+	})
+}
+{%- if authorization %}
+
+// requirePermission lets through only users whose role grants the permission.
+func requirePermission(app *container.Container, permission string) func(http.Handler) http.Handler {
+	return guard(func(ctx context.Context, header string) (context.Context, error) {
+		return authorize(ctx, app, header, permission)
+	})
+}
+{%- endif %}
+
+func (h authHandlers) register(w http.ResponseWriter, r *http.Request) error {
+	payload, err := decode[registerRequest](r.Body)
+	if err != nil {
+		return err
+	}
+	output, err := h.auth.RegisterUser.Execute(r.Context(), payload.toInput())
+	if err != nil {
+		return err
+	}
+	writeJSON(w, r, http.StatusCreated, newUserResponse(output))
+	return nil
+}
+
+func (h authHandlers) logIn(w http.ResponseWriter, r *http.Request) error {
+	payload, err := decode[logInRequest](r.Body)
+	if err != nil {
+		return err
+	}
+	output, err := h.auth.LogIn.Execute(r.Context(), payload.toInput())
+	if err != nil {
+		return err
+	}
+	writeJSON(w, r, http.StatusOK, newTokenResponse(output))
+	return nil
+}
+
+func (h authHandlers) refresh(w http.ResponseWriter, r *http.Request) error {
+	payload, err := decode[refreshRequest](r.Body)
+	if err != nil {
+		return err
+	}
+	output, err := h.auth.RefreshTokens.Execute(r.Context(), payload.RefreshToken)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, r, http.StatusOK, newTokenResponse(output))
+	return nil
+}
+
+func (h authHandlers) me(w http.ResponseWriter, r *http.Request) error {
+	output, err := h.auth.GetUser.Execute(r.Context(), principalOf(r.Context()).UserID)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, r, http.StatusOK, newUserResponse(output))
+	return nil
+}

@@ -6,20 +6,24 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"{{ module_path }}/internal/contexts/dummy"
+	"{{ module_path }}/internal/core/container"
 )
 
 type dummyHandlers struct {
 	dummies *dummy.Module
 }
 
-func dummyRoutes(module *dummy.Module) func(chi.Router) {
-	h := dummyHandlers{dummies: module}
+func dummyRoutes(app *container.Container) func(chi.Router) {
+	h := dummyHandlers{dummies: app.Dummy}
 	return func(routes chi.Router) {
-		routes.Post("/", handle(h.create))
-		routes.Get("/", handle(h.list))
-		routes.Get("/{id}", handle(h.get))
-		routes.Patch("/{id}", handle(h.update))
-		routes.Delete("/{id}", handle(h.delete))
+{%- if auth and not authorization %}
+		routes.Use(authenticated(app))
+{%- endif %}
+		routes{{ '.With(requirePermission(app, "dummies:write"))' if authorization else '' }}.Post("/", handle(h.create))
+		routes{{ '.With(requirePermission(app, "dummies:read"))' if authorization else '' }}.Get("/", handle(h.list))
+		routes{{ '.With(requirePermission(app, "dummies:read"))' if authorization else '' }}.Get("/{id}", handle(h.get))
+		routes{{ '.With(requirePermission(app, "dummies:write"))' if authorization else '' }}.Patch("/{id}", handle(h.update))
+		routes{{ '.With(requirePermission(app, "dummies:delete"))' if authorization else '' }}.Delete("/{id}", handle(h.delete))
 	}
 }
 

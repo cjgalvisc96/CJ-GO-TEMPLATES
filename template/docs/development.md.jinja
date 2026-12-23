@@ -27,11 +27,11 @@ cached after that.
 |------|------|----------------|
 | Unit | next to the code (`internal/**/*_test.go`) | Domain and use cases with in-memory fakes — no I/O |
 | Integration | `tests/integration` | Repositories and the HTTP API against a real {{ db_title }} |
-| Architecture | `tests/architecture` | The layer boundaries |
+| Architecture | `tests/architecture` | The layer boundaries, and that the agent harness matches the project |
 
 Integration tests start a throwaway **{{ db_title }}** container
 ([Testcontainers](https://golang.testcontainers.org/)) and remove it afterwards; only
-{{ 'Podman' if container == 'podman' else 'Docker' }} has to be running. Each test works in {{ {'postgres': 'its own database, created by the real migrations', 'mongo': 'its own database', 'dynamo': 'tables of its own'}[db] }}, so they
+{{ 'Podman' if container == 'podman' else 'Docker' }} has to be running. Each test works in {{ {'postgres': 'its own database, created by the real migrations', 'mongo': 'its own database'}[db] }}, so they
 run in parallel. Set `TEST_DATABASE_URL` to use a running server instead, as the CI does{{ '' if git_repo == 'gitlab' else ' on platforms without Docker' }}.
 {%- if container == 'podman' %}
 
@@ -57,8 +57,25 @@ Run one test with `go test ./tests/integration -run TestDummyRoundTrip -v`.
 {%- if db == 'postgres' %}
 | `task check:sqlc` | sqlc: the generated queries are up to date |
 {%- endif %}
+| `task check:sast` | gosec: insecure Go code |
 | `task check:architecture` | the boundary tests |
 | `task test:coverage` | the tests, the race detector and the coverage threshold |
-| `task check:vulnerabilities` | govulncheck — not part of `check:all`: its answer changes with the day |
+| `task check:security` | trivy: known vulnerabilities, secrets, misconfiguration |
+| `task check:image` | trivy, on the production image |
+| `task check:vulnerabilities` | govulncheck: vulnerabilities in the code this service really calls |
+{%- if migrations == 'atlas' %}
+| `task atlas:check` | every change of `schema.sql` has its migration |
+{%- endif %}
 
-CI (`{{ ci_file }}`) runs the same tasks as independent jobs.
+`task check:all` runs the ones above `check:security`; the answer of the others changes with the
+day, or they need a container engine. CI (`{{ ci_file }}`) runs {{ 'them all' if git_repo == 'github' else 'all but `check:image`' ~ (' and `atlas:check`' if migrations == 'atlas' else '') }} as independent jobs, and builds
+these docs.
+
+## Updating from the template
+
+`task template:check` tells whether the template has a newer version. `task template:update`
+merges it into the project: it compares the template version you have with the new one and applies
+only the difference, so your own changes stay. Where both changed the same lines it leaves
+conflict markers, as git does. Run it on a clean working tree, then review, run
+`task check:all` and commit. Both need [uv](https://docs.astral.sh/uv/), which runs Copier, the
+template engine.

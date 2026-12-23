@@ -1,0 +1,48 @@
+// Command change-role gives a user a role: change-role <email> <role>.
+//
+// It is for operators, not a route: whoever can run it already has access to the servers.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"{{ module_path }}/internal/core/config"
+	"{{ module_path }}/internal/core/container"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) (err error) {
+	if len(args) != 2 {
+		return errors.New("usage: change-role <email> <role>")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	app, err := container.New(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, app.Close(context.WithoutCancel(ctx))) }()
+
+	user, err := app.Auth.ChangeRole.Execute(ctx, args[0], args[1])
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s is now %s. It applies from their next access token on.\n", user.Email, user.Role)
+	return nil
+}

@@ -48,6 +48,14 @@ func statusOf(kind domain.ErrorKind) int {
 		return http.StatusNotFound
 	case domain.KindConflict:
 		return http.StatusConflict
+{%- if auth %}
+	case domain.KindUnauthenticated:
+		return http.StatusUnauthorized
+{%- endif %}
+{%- if authorization %}
+	case domain.KindDenied:
+		return http.StatusForbidden
+{%- endif %}
 	default:
 		return http.StatusBadRequest
 	}

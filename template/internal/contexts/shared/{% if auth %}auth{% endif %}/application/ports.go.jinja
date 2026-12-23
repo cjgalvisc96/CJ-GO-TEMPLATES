@@ -1,0 +1,19 @@
+package application
+
+import "{{ module_path }}/internal/contexts/shared/auth/domain"
+
+// PasswordHasher turns passwords into something safe to store.
+type PasswordHasher interface {
+	Hash(password string) string
+	// Verify tells whether they match. An empty hash (no such user) takes as long as a wrong
+	// password.
+	Verify(password, hash string) bool
+}
+
+// TokenService issues the tokens of a session and checks them. Both checks return an
+// unauthenticated error for a token that is not valid.
+type TokenService interface {
+	Issue(user *domain.User) (Tokens, error)
+	VerifyAccess(token string) (domain.Principal, error)
+	VerifyRefresh(token string) (domain.UserID, error)
+}

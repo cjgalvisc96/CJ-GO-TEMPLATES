@@ -4,8 +4,14 @@ package container
 
 import (
 	"context"
+{%- if auth %}
+	"time"
+{%- endif %}
 
 	"{{ module_path }}/internal/contexts/dummy"
+{%- if auth %}
+	"{{ module_path }}/internal/contexts/shared/auth"
+{%- endif %}
 	"{{ module_path }}/internal/contexts/shared/infrastructure"
 	"{{ module_path }}/internal/core/config"
 )
@@ -15,6 +21,9 @@ type Container struct {
 	Config   config.Config
 	Database *infrastructure.Database
 	Events   *infrastructure.EventBus
+{%- if auth %}
+	Auth     *auth.Module
+{%- endif %}
 	Dummy    *dummy.Module
 }
 
@@ -22,8 +31,7 @@ type Container struct {
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	database, err := infrastructure.NewDatabase(ctx, cfg.
 {%- if db == 'postgres' %}DatabaseDSN(), cfg.DBMaxConns
-{%- elif db == 'mongo' %}DatabaseDSN(), cfg.DBName
-{%- else %}AWSRegion, cfg.DynamoDBEndpointURL, cfg.DynamoDBTablePrefix
+{%- else %}DatabaseDSN(), cfg.DBName
 {%- endif %})
 	if err != nil {
 		return nil, err
@@ -34,6 +42,12 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		Database: database,
 		Events:   events,
 		Dummy:    dummy.NewModule(database, events),
+{%- if auth %}
+		Auth: auth.NewModule(
+			database, cfg.JWTSecret, cfg.AppName,
+			time.Duration(cfg.JWTAccessMinutes)*time.Minute, time.Duration(cfg.JWTRefreshDays)*24*time.Hour,
+		),
+{%- endif %}
 	}, nil
 }
 

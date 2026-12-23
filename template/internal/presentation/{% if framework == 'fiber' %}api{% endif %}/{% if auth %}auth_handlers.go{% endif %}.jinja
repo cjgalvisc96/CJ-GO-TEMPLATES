@@ -1,0 +1,93 @@
+package api
+
+import (
+	"bytes"
+	"net/http"
+
+	"github.com/gofiber/fiber/v3"
+
+	"{{ module_path }}/internal/contexts/shared/auth"
+	"{{ module_path }}/internal/core/container"
+)
+
+type authHandlers struct {
+	auth *auth.Module
+}
+
+func registerAuthRoutes(routes fiber.Router, app *container.Container) {
+	h := authHandlers{auth: app.Auth}
+	routes.Post("/register", h.register)
+	routes.Post("/token", h.logIn)
+	routes.Post("/refresh", h.refresh)
+	routes.Get("/me", authenticated(app), h.me)
+}
+
+// authenticated lets through only requests with a valid access token.
+func authenticated(app *container.Container) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		ctx, err := authenticate(c.Context(), app, c.Get(fiber.HeaderAuthorization))
+		if err != nil {
+			return err
+		}
+		c.SetContext(ctx)
+		return c.Next()
+	}
+}
+{%- if authorization %}
+
+// requirePermission lets through only users whose role grants the permission.
+func requirePermission(app *container.Container, permission string) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		ctx, err := authorize(c.Context(), app, c.Get(fiber.HeaderAuthorization), permission)
+		if err != nil {
+			return err
+		}
+		c.SetContext(ctx)
+		return c.Next()
+	}
+}
+{%- endif %}
+
+func (h authHandlers) register(c fiber.Ctx) error {
+	payload, err := decode[registerRequest](bytes.NewReader(c.Body()))
+	if err != nil {
+		return err
+	}
+	output, err := h.auth.RegisterUser.Execute(c.Context(), payload.toInput())
+	if err != nil {
+		return err
+	}
+	return c.Status(http.StatusCreated).JSON(newUserResponse(output))
+}
+
+func (h authHandlers) logIn(c fiber.Ctx) error {
+	payload, err := decode[logInRequest](bytes.NewReader(c.Body()))
+	if err != nil {
+		return err
+	}
+	output, err := h.auth.LogIn.Execute(c.Context(), payload.toInput())
+	if err != nil {
+		return err
+	}
+	return c.JSON(newTokenResponse(output))
+}
+
+func (h authHandlers) refresh(c fiber.Ctx) error {
+	payload, err := decode[refreshRequest](bytes.NewReader(c.Body()))
+	if err != nil {
+		return err
+	}
+	output, err := h.auth.RefreshTokens.Execute(c.Context(), payload.RefreshToken)
+	if err != nil {
+		return err
+	}
+	return c.JSON(newTokenResponse(output))
+}
+
+func (h authHandlers) me(c fiber.Ctx) error {
+	output, err := h.auth.GetUser.Execute(c.Context(), principalOf(c.Context()).UserID)
+	if err != nil {
+		return err
+	}
+	return c.JSON(newUserResponse(output))
+}

@@ -11,7 +11,7 @@ context and layered the Domain-Driven Design way.
 task env:create          # modules and .env
 task {{ container }}:up           # {{ db_title }} and the API on http://localhost:8000
 task {{ container }}:smoke        # /health and a create/list round-trip
-task check:all           # lint, build, dead code, tests + coverage, architecture
+task check:all           # lint, build, dead code, insecure code, tests + coverage, architecture
 ```
 
 ## API
@@ -19,6 +19,10 @@ task check:all           # lint, build, dead code, tests + coverage, architectur
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET` | `/health` | Liveness and database check |
+{%- if auth %}
+| `POST` | `/api/v1/auth/register`, `/token`, `/refresh` | Create a user, log in, renew the tokens |
+| `GET` | `/api/v1/auth/me` | The user behind the token |
+{%- endif %}
 | `POST` | `/api/v1/dummies` | Create a dummy |
 | `GET` | `/api/v1/dummies?limit=&offset=` | List dummies (paginated) |
 | `GET` | `/api/v1/dummies/{id}` | Get one dummy |

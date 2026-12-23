@@ -1,0 +1,257 @@
+package integration_test
+
+import (
+	"net/http"
+{%- if authorization %}
+	"net/url"
+{%- endif %}
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	auth "{{ module_path }}/internal/contexts/shared/auth/domain"
+	"{{ module_path }}/internal/contexts/shared/auth/infrastructure"
+{%- if authorization %}
+	authorization "{{ module_path }}/internal/contexts/shared/authorization/domain"
+{%- endif %}
+	shared "{{ module_path }}/internal/contexts/shared/domain"
+	"{{ module_path }}/internal/core/container"
+)
+
+const (
+	authPath  = "/api/v1/auth"
+	ana       = `{"email":"ana@example.com","password":"correct horse battery"}`
+	jwtSecret = "a-secret-for-the-tests-of-32-chars"
+)
+
+// accessToken is a valid token of {{ 'an administrator' if authorization else 'a user' }} who is not in the database.
+func accessToken(t *testing.T, app *container.Container) string {
+	t.Helper()
+	user, err := auth.NewUser("admin@example.com", "no-password")
+	require.NoError(t, err)
+{%- if authorization %}
+	user.Role = authorization.RoleAdmin
+{%- endif %}
+	tokens, err := app.Auth.Tokens.Issue(user)
+	require.NoError(t, err)
+	return tokens.Access
+}
+
+// text reads a string field of a JSON object.
+func text(t *testing.T, body object, field string) string {
+	t.Helper()
+	value, ok := body[field].(string)
+	require.True(t, ok, "%s in %v", field, body)
+	return value
+}
+
+func (c client) as(token string) client {
+	c.token = token
+	return c
+}
+
+func registerAndLogIn(t *testing.T, c client) object {
+	t.Helper()
+	status, _ := c.do(t, http.MethodPost, authPath+"/register", ana)
+	require.Equal(t, http.StatusCreated, status)
+	status, tokens := c.do(t, http.MethodPost, authPath+"/token", ana)
+	require.Equal(t, http.StatusOK, status)
+	return tokens
+}
+
+func TestRegisterLogInAndReadOnesOwnUser(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, newApp(t)).as("")
+
+	status, user := c.do(t, http.MethodPost, authPath+"/register", strings.Replace(ana, "ana@example.com", " Ana@Example.com ", 1))
+	require.Equal(t, http.StatusCreated, status)
+	assert.Equal(t, "ana@example.com", user["email"])
+{%- if authorization %}
+	assert.Equal(t, "member", user["role"])
+{%- endif %}
+
+	status, tokens := c.do(t, http.MethodPost, authPath+"/token", ana)
+	require.Equal(t, http.StatusOK, status)
+	assert.InDelta(t, 15*60, tokens["expires_in"], 0)
+
+	status, me := c.as(text(t, tokens, "access_token")).do(t, http.MethodGet, authPath+"/me", "")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, user, me)
+}
+
+func TestAuthenticationValidatesItsInput(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, newApp(t)).as("")
+	registerAndLogIn(t, c)
+
+	for _, test := range []struct {
+		path, body string
+		status     int
+		code       string
+	}{
+		{"/register", strings.Replace(ana, "ana@", "ANA@", 1), http.StatusConflict, "EmailAlreadyRegistered"},
+		{"/register", `{"email":"bob@example.com","password":"too short"}`, http.StatusUnprocessableEntity, "ValidationError"},
+		{"/register", strings.Replace(ana, "@", " at ", 1), http.StatusUnprocessableEntity, "InvalidEmail"},
+		{"/token", `{}`, http.StatusUnprocessableEntity, "ValidationError"},
+		{"/token", strings.Replace(ana, "@", " at ", 1), http.StatusUnprocessableEntity, "InvalidEmail"},
+		{"/refresh", `{}`, http.StatusUnprocessableEntity, "ValidationError"},
+	} {
+		status, body := c.do(t, http.MethodPost, authPath+test.path, test.body)
+		assert.Equal(t, test.status, status, "%s %s", test.path, test.body)
+		assert.Equal(t, test.code, body["error"], "%s %s", test.path, test.body)
+	}
+}
+
+func TestAWrongPasswordAndAnUnknownUserLookTheSame(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, newApp(t)).as("")
+	registerAndLogIn(t, c)
+
+	wrong := c.send(t, http.MethodPost, authPath+"/token", strings.Replace(ana, "battery", "staple", 1))
+	unknown := c.send(t, http.MethodPost, authPath+"/token", strings.Replace(ana, "ana@", "bob@", 1))
+	assert.Equal(t, http.StatusUnauthorized, wrong.status)
+	assert.Equal(t, "Bearer", wrong.header.Get("WWW-Authenticate"))
+	assert.Equal(t, wrong.status, unknown.status)
+	assert.Equal(t, wrong.body, unknown.body)
+}
+
+func TestARefreshTokenBuysNewTokensAndNothingElse(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, newApp(t)).as("")
+	tokens := registerAndLogIn(t, c)
+	access, refresh := text(t, tokens, "access_token"), text(t, tokens, "refresh_token")
+
+	status, renewed := c.do(t, http.MethodPost, authPath+"/refresh", `{"refresh_token":"`+refresh+`"}`)
+	require.Equal(t, http.StatusOK, status)
+	status, _ = c.as(text(t, renewed, "access_token")).do(t, http.MethodGet, authPath+"/me", "")
+	assert.Equal(t, http.StatusOK, status)
+
+	status, _ = c.do(t, http.MethodPost, authPath+"/refresh", `{"refresh_token":"`+access+`"}`)
+	assert.Equal(t, http.StatusUnauthorized, status)
+	status, _ = c.as(refresh).do(t, http.MethodGet, authPath+"/me", "")
+	assert.Equal(t, http.StatusUnauthorized, status)
+}
+
+func TestTheTokensOfAUserThatIsGoneStopWorking(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	c := newClient(t, app)
+	gone, err := auth.NewUser("gone@example.com", "hash")
+	require.NoError(t, err)
+	tokens, err := app.Auth.Tokens.Issue(gone)
+	require.NoError(t, err)
+
+	status, _ := c.do(t, http.MethodPost, authPath+"/refresh", `{"refresh_token":"`+tokens.Refresh+`"}`)
+	assert.Equal(t, http.StatusUnauthorized, status)
+	status, _ = c.as(tokens.Access).do(t, http.MethodGet, authPath+"/me", "")
+	assert.Equal(t, http.StatusUnauthorized, status)
+}
+
+func TestRoutesRefuseAMissingOrInvalidToken(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, newApp(t))
+
+	token := func(method jwt.SigningMethod, key any, change func(jwt.MapClaims)) string {
+		claims := jwt.MapClaims{
+			"sub": "user-1", "iss": "{{ app_name }}", "aud": "access", "exp": time.Now().Add(time.Minute).Unix(),
+{%- if authorization %}
+			"role": "admin",
+{%- endif %}
+		}
+		change(claims)
+		signed, err := jwt.NewWithClaims(method, claims).SignedString(key)
+		require.NoError(t, err)
+		return signed
+	}
+	same := func(jwt.MapClaims) {}
+	secret := []byte(jwtSecret)
+
+	status, _ := c.as(token(jwt.SigningMethodHS256, secret, same)).do(t, http.MethodGet, dummies, "")
+	assert.Equal(t, http.StatusOK, status)
+
+	for name, refused := range map[string]string{
+		"missing":  "",
+		"nonsense": "nonsense",
+		"expired": token(jwt.SigningMethodHS256, secret, func(claims jwt.MapClaims) {
+			claims["exp"] = time.Now().Add(-time.Minute).Unix()
+		}),
+		"eternal":       token(jwt.SigningMethodHS256, secret, func(claims jwt.MapClaims) { delete(claims, "exp") }),
+		"nobody's":      token(jwt.SigningMethodHS256, secret, func(claims jwt.MapClaims) { delete(claims, "sub") }),
+		"another app's": token(jwt.SigningMethodHS256, secret, func(claims jwt.MapClaims) { claims["iss"] = "other" }),
+		"forged":        token(jwt.SigningMethodHS256, []byte(strings.Repeat("x", 32)), same),
+		"unsigned":      token(jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType, same),
+	} {
+		got := c.as(refused).send(t, http.MethodGet, dummies, "")
+		assert.Equal(t, http.StatusUnauthorized, got.status, name)
+		assert.Equal(t, "Bearer", got.header.Get("WWW-Authenticate"), name)
+	}
+
+	status, _ = c.as("").do(t, http.MethodGet, "/health", "")
+	assert.Equal(t, http.StatusOK, status)
+}
+
+func TestUserRepositoryReportsAnUnreachableDatabase(t *testing.T) {
+	t.Parallel()
+	app := wire(t, unreachableDatabase(newDatabaseConfig(t)))
+	users := infrastructure.NewUserRepository(app.Database)
+	ctx := timeout(t)
+	user, err := auth.NewUser("ana@example.com", "hash")
+	require.NoError(t, err)
+
+	_, getErr := users.Get(ctx, user.ID)
+	_, emailErr := users.GetByEmail(ctx, user.Email)
+	for _, err := range []error{getErr, emailErr, users.Add(ctx, user){{ ', users.SetRole(ctx, user)' if authorization else '' }}} {
+		require.Error(t, err)
+		assert.Equal(t, shared.KindUnknown, shared.KindOf(err), "an outage is not a domain error")
+	}
+}
+{%- if authorization %}
+
+func TestARoleDecidesWhatAUserMayDo(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	c := newClient(t, app).as("")
+	member := c.as(text(t, registerAndLogIn(t, c), "access_token"))
+
+	status, created := member.do(t, http.MethodPost, dummies, `{"name":"Widget"}`)
+	require.Equal(t, http.StatusCreated, status)
+	path, err := url.JoinPath(dummies, text(t, created, "id"))
+	require.NoError(t, err)
+	status, _ = member.do(t, http.MethodGet, path, "")
+	assert.Equal(t, http.StatusOK, status)
+	status, denied := member.do(t, http.MethodDelete, path, "")
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Equal(t, "PermissionDenied", denied["error"])
+
+	user, err := app.Auth.ChangeRole.Execute(t.Context(), "Ana@example.com", "admin")
+	require.NoError(t, err)
+	assert.Equal(t, "admin", user.Role)
+
+	// The old token keeps its role until it expires; a new one has the new role.
+	status, _ = member.do(t, http.MethodDelete, path, "")
+	assert.Equal(t, http.StatusForbidden, status)
+	_, tokens := c.do(t, http.MethodPost, authPath+"/token", ana)
+	status, _ = c.as(text(t, tokens, "access_token")).do(t, http.MethodDelete, path, "")
+	assert.Equal(t, http.StatusNoContent, status)
+}
+
+func TestChangeRoleRefusesAnUnknownUserOrRole(t *testing.T) {
+	t.Parallel()
+	app := newApp(t)
+	for _, test := range []struct {
+		email, role string
+		want        shared.ErrorKind
+	}{
+		{"nobody@example.com", "admin", shared.KindNotFound},
+		{"nobody@example.com", "root", shared.KindInvalid},
+		{"nobody", "admin", shared.KindInvalid},
+	} {
+		_, err := app.Auth.ChangeRole.Execute(t.Context(), test.email, test.role)
+		assert.Equal(t, test.want, shared.KindOf(err), "%s %s", test.email, test.role)
+	}
+}
+{%- endif %}

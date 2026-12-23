@@ -1,0 +1,101 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+
+	"{{ module_path }}/internal/contexts/shared/auth"
+	"{{ module_path }}/internal/core/container"
+)
+
+type authHandlers struct {
+	auth *auth.Module
+}
+
+func registerAuthRoutes(routes *gin.RouterGroup, app *container.Container) {
+	h := authHandlers{auth: app.Auth}
+	routes.POST("/register", h.register)
+	routes.POST("/token", h.logIn)
+	routes.POST("/refresh", h.refresh)
+	routes.GET("/me", authenticated(app), h.me)
+}
+
+// authenticated lets through only requests with a valid access token.
+func authenticated(app *container.Container) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx, err := authenticate(c.Request.Context(), app, c.GetHeader("Authorization"))
+		if err != nil {
+			_ = c.Error(err)
+			c.Abort()
+			return
+		}
+		c.Request = c.Request.WithContext(ctx)
+	}
+}
+{%- if authorization %}
+
+// requirePermission lets through only users whose role grants the permission.
+func requirePermission(app *container.Container, permission string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx, err := authorize(c.Request.Context(), app, c.GetHeader("Authorization"), permission)
+		if err != nil {
+			_ = c.Error(err)
+			c.Abort()
+			return
+		}
+		c.Request = c.Request.WithContext(ctx)
+	}
+}
+{%- endif %}
+
+func (h authHandlers) register(c *gin.Context) {
+	payload, err := decode[registerRequest](c.Request.Body)
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+	output, err := h.auth.RegisterUser.Execute(c.Request.Context(), payload.toInput())
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+	c.JSON(http.StatusCreated, newUserResponse(output))
+}
+
+func (h authHandlers) logIn(c *gin.Context) {
+	payload, err := decode[logInRequest](c.Request.Body)
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+	output, err := h.auth.LogIn.Execute(c.Request.Context(), payload.toInput())
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+	c.JSON(http.StatusOK, newTokenResponse(output))
+}
+
+func (h authHandlers) refresh(c *gin.Context) {
+	payload, err := decode[refreshRequest](c.Request.Body)
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+	output, err := h.auth.RefreshTokens.Execute(c.Request.Context(), payload.RefreshToken)
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+	c.JSON(http.StatusOK, newTokenResponse(output))
+}
+
+func (h authHandlers) me(c *gin.Context) {
+	output, err := h.auth.GetUser.Execute(c.Request.Context(), principalOf(c.Request.Context()).UserID)
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+	c.JSON(http.StatusOK, newUserResponse(output))
+}

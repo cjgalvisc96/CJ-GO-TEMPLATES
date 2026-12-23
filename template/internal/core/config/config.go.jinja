@@ -4,16 +4,19 @@ package config
 import (
 	"fmt"
 	"log/slog"
-{%- if db != 'dynamo' %}
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
-{%- endif %}
 	"strings"
 
 	"github.com/caarlos0/env/v11"
 )
 
+{% if auth -%}
+const minSecretLength = 32
+
+{% endif -%}
 // Owner names the environment the service runs in.
 type Owner string
 
@@ -35,13 +38,7 @@ type Config struct {
 	LogLevel         slog.Level `env:"LOG_LEVEL" envDefault:"INFO"`
 	APIPort          int        `env:"API_PORT" envDefault:"8000"`
 	CORSAllowOrigins string     `env:"CORS_ALLOW_ORIGINS" envDefault:"*"`
-{% if db == 'dynamo' %}
-	// Credentials come from the standard AWS chain (environment, profile, role).
-	AWSRegion string `env:"AWS_REGION" envDefault:"us-east-1"`
-	// Empty means the real AWS endpoint; set it for DynamoDB Local.
-	DynamoDBEndpointURL string `env:"DYNAMODB_ENDPOINT_URL"`
-	DynamoDBTablePrefix string `env:"DYNAMODB_TABLE_PREFIX"`
-{%- else %}
+
 	DBHost     string `env:"DB_HOST" envDefault:"localhost"`
 	DBPort     int    `env:"DB_PORT" envDefault:"{{ db_port }}"`
 	DBName     string `env:"DB_NAME" envDefault:"{{ db_name }}"`
@@ -54,6 +51,12 @@ type Config struct {
 
 	DBAuthSource string `env:"DB_AUTH_SOURCE" envDefault:"admin"`
 {%- endif %}
+{%- if auth %}
+
+	// Signs the access and refresh tokens; whoever knows it can be any user.
+	JWTSecret        string `env:"JWT_SECRET" envDefault:"changeme-only-for-local-development"`
+	JWTAccessMinutes int    `env:"JWT_ACCESS_MINUTES" envDefault:"15"`
+	JWTRefreshDays   int    `env:"JWT_REFRESH_DAYS" envDefault:"7"`
 {%- endif %}
 
 	// Telemetry is exported over OTLP; OBSERVABILITY_ENABLE=false turns it off.
@@ -67,9 +70,32 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("load configuration: %w", err)
 	}
+	if err := cfg.validate(); err != nil {
+		return Config{}, fmt.Errorf("load configuration: %w", err)
+	}
 	return cfg, nil
 }
-{% if db != 'dynamo' %}
+
+// validate refuses the development secrets anywhere but on a developer's machine.
+func (c Config) validate() error {
+{%- if auth %}
+	if len(c.JWTSecret) < minSecretLength {
+		return fmt.Errorf("JWT_SECRET needs at least %d characters", minSecretLength)
+	}
+{%- endif %}
+	var defaults []string
+	for name, value := range map[string]string{"DB_PASSWORD": c.DBPassword{{ ', "JWT_SECRET": c.JWTSecret' if auth else '' }}} {
+		if strings.HasPrefix(strings.ToLower(value), "changeme") {
+			defaults = append(defaults, name)
+		}
+	}
+	if c.Owner != "local" && len(defaults) > 0 {
+		slices.Sort(defaults)
+		return fmt.Errorf("%s: set a real value, not the development default", strings.Join(defaults, ", "))
+	}
+	return nil
+}
+
 // DatabaseDSN is the connection URL, with the credentials escaped.
 func (c Config) DatabaseDSN() string {
 	dsn := url.URL{
@@ -89,7 +115,7 @@ func (c Config) DatabaseDSN() string {
 	}
 	return dsn.String()
 }
-{% endif %}
+
 // CORSOrigins lists the allowed origins; empty disables CORS.
 func (c Config) CORSOrigins() []string {
 	var origins []string

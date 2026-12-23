@@ -1,0 +1,28 @@
+package domain_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"{{ module_path }}/internal/contexts/shared/auth/domain"
+)
+
+func TestNewUserNormalisesTheEmail(t *testing.T) {
+	user, err := domain.NewUser(" Ana@Example.com ", "hash")
+	require.NoError(t, err)
+	assert.Equal(t, "ana@example.com", user.Email)
+
+	id, err := domain.ParseUserID(string(user.ID))
+	require.NoError(t, err)
+	assert.Equal(t, user.ID, id)
+}
+
+func TestNewUserRejectsWhatIsNotAnEmail(t *testing.T) {
+	for _, email := range []string{"", "ana", "ana@example", "a b@example.com", strings.Repeat("a", 250) + "@b.co"} {
+		_, err := domain.NewUser(email, "hash")
+		require.ErrorIs(t, err, domain.ErrInvalidEmail, email)
+	}
+}
