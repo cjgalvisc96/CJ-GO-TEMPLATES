@@ -61,7 +61,10 @@ cmd/
 internal/
 ├── core/                  # config, logging, telemetry, and container (the composition root)
 ├── contexts/
-│   ├── shared/            # shared kernel: domain primitives, contracts/ between contexts, database{{ ', auth' if auth else '' }}{{ ', authorization' if authorization else '' }}
+│   ├── shared/            # shared kernel: domain primitives, contracts/ between contexts, database
+{%- if auth %}
+│   ├── auth/              # users, passwords and tokens{{ '; roles and their permissions' if authorization else '' }}
+{%- endif %}
 │   └── dummy/             # example bounded context
 │       ├── domain/            # the aggregate, its events, errors and repository port
 │       ├── application/       # dto.go, commands.go, queries.go — one type per use case

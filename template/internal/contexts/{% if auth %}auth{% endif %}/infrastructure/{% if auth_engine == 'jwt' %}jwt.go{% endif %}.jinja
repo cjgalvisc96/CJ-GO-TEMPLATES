@@ -8,11 +8,9 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"{{ module_path }}/internal/contexts/shared/auth/application"
-	"{{ module_path }}/internal/contexts/shared/auth/domain"
-{%- if authorization %}
-	authorization "{{ module_path }}/internal/contexts/shared/authorization/domain"
-{%- endif %}
+	"{{ module_path }}/internal/contexts/auth/application"
+	"{{ module_path }}/internal/contexts/auth/domain"
+	"{{ module_path }}/internal/contexts/shared/contracts"
 	shared "{{ module_path }}/internal/contexts/shared/domain"
 )
 
@@ -26,7 +24,7 @@ type claims struct {
 	jwt.RegisteredClaims
 {%- if authorization %}
 
-	Role authorization.Role `json:"role,omitempty"`
+	Role domain.Role `json:"role,omitempty"`
 {%- endif %}
 }
 
@@ -57,12 +55,12 @@ func (s *JWTService) Issue(user *domain.User) (application.Tokens, error) {
 }
 
 // VerifyAccess implements application.TokenService.
-func (s *JWTService) VerifyAccess(token string) (domain.Principal, error) {
+func (s *JWTService) VerifyAccess(token string) (contracts.Principal, error) {
 	found, err := s.parse(token, accessAudience)
 	if err != nil {
-		return domain.Principal{}, err
+		return contracts.Principal{}, err
 	}
-	return domain.Principal{UserID: domain.UserID(found.Subject){{ ', Role: found.Role' if authorization else '' }}}, nil
+	return contracts.Principal{UserID: found.Subject{{ ', Role: string(found.Role)' if authorization else '' }}}, nil
 }
 
 // VerifyRefresh implements application.TokenService.

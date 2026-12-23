@@ -1,15 +1,17 @@
-// Package auth is authentication: registering, logging in and knowing who is calling.
+// Package auth is the bounded context of authentication: registering, logging in and knowing who
+// is calling{{ ', and what they may do' if authorization else '' }}.
 package auth
 
 import (
 	"time"
 
-	"{{ module_path }}/internal/contexts/shared/auth/application"
-	"{{ module_path }}/internal/contexts/shared/auth/infrastructure"
+	"{{ module_path }}/internal/contexts/auth/application"
+	"{{ module_path }}/internal/contexts/auth/infrastructure"
+	"{{ module_path }}/internal/contexts/shared/contracts"
 	sharedinfra "{{ module_path }}/internal/contexts/shared/infrastructure"
 )
 
-// Module is the wired authentication.
+// Module is the wired context.
 type Module struct {
 	RegisterUser  *application.RegisterUser
 	LogIn         *application.LogIn
@@ -20,9 +22,13 @@ type Module struct {
 {%- endif %}
 
 	Tokens application.TokenService
+
+	// Service is what the rest of the application receives: the contract, never this context's
+	// internals.
+	Service contracts.AuthService
 }
 
-// NewModule wires authentication. Whoever knows the secret can be any user.
+// NewModule wires the context. Whoever knows the secret can be any user.
 func NewModule(
 	database *sharedinfra.Database, secret, issuer string, access, refresh time.Duration,
 ) *Module {
@@ -38,5 +44,6 @@ func NewModule(
 		ChangeRole:    application.NewChangeRole(database, users),
 {%- endif %}
 		Tokens:        tokens,
+		Service:       application.NewAuthService(tokens),
 	}
 }

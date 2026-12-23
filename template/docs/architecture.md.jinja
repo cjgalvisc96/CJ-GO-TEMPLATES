@@ -19,10 +19,7 @@ internal/
 ├── contexts/
 │   ├── shared/            # shared kernel: domain primitives, contracts/, database, event bus
 {%- if auth %}
-│   │   ├── auth/              # users, passwords and tokens
-{%- endif %}
-{%- if authorization %}
-│   │   └── authorization/     # roles and their permissions
+│   ├── auth/              # users, passwords and tokens{{ '; roles and their permissions' if authorization else '' }}
 {%- endif %}
 │   └── dummy/             # example bounded context
 │       ├── domain/            # the aggregate, its events, errors and repository port
@@ -109,7 +106,7 @@ one. Passwords are stored as Argon2id hashes. Tokens are JWTs signed with `JWT_S
 one takes no database query; the price is that a token cannot be revoked before it expires. Changing
 `JWT_SECRET` ends every session at once.
 {% if authorization %}
-Each user has one **role**, and `contexts/shared/authorization/domain/roles.go` says what each role
+Each user has one **role**, and `contexts/auth/domain/roles.go` says what each role
 may do:
 
 | Role | May |
@@ -121,6 +118,10 @@ A route names the permission it needs, `requirePermission(app, "dummies:delete")
 a user whose role does not grant it. No route changes a role: an operator runs
 `task auth:role EMAIL=ana@example.com ROLE=admin`. The new role applies from the next access token on.
 {% endif %}
+Authentication is a bounded context like any other (`contexts/auth`). The routes, and any context that
+needs it, know only its contract, `contexts/shared/contracts/auth.go`. Most use cases need even less: pass
+them the `UserID`.
+
 Not included, because they depend on the product: confirming the email address, resetting a password,
 and limiting login attempts (do that in the gateway or load balancer in front of the API).
 

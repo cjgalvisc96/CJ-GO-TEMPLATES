@@ -97,7 +97,7 @@ Add `<name>_schemas.go` and `<name>_handlers.go` to `internal/presentation/api/`
 routes in `router.go`, and describe them in `openapi.yaml`.
 {%- if authorization %} Protect every route with
 `requirePermission(app, "<name>s:read")` (or `write`, `delete`…) and grant those permissions to roles in
-`contexts/shared/authorization/domain/roles.go`.
+`contexts/auth/domain/roles.go`.
 {%- elif auth %} Protect them as the dummies' ones are,
 with `authenticated(app)`.
 {%- endif %}

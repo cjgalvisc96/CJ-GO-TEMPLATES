@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	auth "{{ module_path }}/internal/contexts/shared/auth/domain"
+	"{{ module_path }}/internal/contexts/shared/contracts"
 	"{{ module_path }}/internal/contexts/shared/domain"
 	"{{ module_path }}/internal/core/container"
 )
@@ -23,7 +23,7 @@ func authenticate(ctx context.Context, app *container.Container, header string) 
 	if !strings.EqualFold(scheme, challenge) {
 		return ctx, domain.NewUnauthenticatedError("this route needs an access token")
 	}
-	principal, err := app.Auth.Tokens.VerifyAccess(token)
+	principal, err := app.Auth.Service.Authenticate(token)
 	if err != nil {
 		return ctx, err
 	}
@@ -39,12 +39,12 @@ func authorize(
 	if err != nil {
 		return ctx, err
 	}
-	return ctx, principalOf(ctx).Role.Require(permission)
+	return ctx, app.Auth.Service.Authorize(principalOf(ctx), permission)
 }
 {%- endif %}
 
 // principalOf returns the caller. Call it only behind a middleware that authenticates.
-func principalOf(ctx context.Context) auth.Principal {
-	principal, _ := ctx.Value(principalKey{}).(auth.Principal)
+func principalOf(ctx context.Context) contracts.Principal {
+	principal, _ := ctx.Value(principalKey{}).(contracts.Principal)
 	return principal
 }
